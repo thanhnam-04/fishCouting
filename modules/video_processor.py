@@ -24,7 +24,41 @@ from modules.tracking import (
     remove_stale_tracks, purge_old_recent_exits,
     update_track_state
 )
-from modules.utils import draw_visualization
+from modules.utils import draw_visualization, create_control_panel, create_info_panel
+
+# Biến global để xử lý nút dừng và các chức năng khác
+stop_counting = False
+is_paused = False
+reset_count = False
+
+def handle_panel_click(event, x, y, flags, param):
+    """Xử lý click chuột vào các nút trên panel"""
+    global stop_counting, is_paused, reset_count
+    
+    if event == cv2.EVENT_LBUTTONDOWN:
+        panel_x_start = param['panel_x_start']
+        panel_width = param['panel_width']
+        button_x = panel_x_start + 10
+        button_width = panel_width - 20
+        
+        # Kiểm tra click vào nút DỪNG ĐẾM (140-185)
+        if button_x <= x <= button_x + button_width and 140 <= y <= 185:
+            print("[INFO] Nhấn nút DỪNG ĐẾM")
+            stop_counting = True
+        
+        # Kiểm tra click vào nút TẠM DỪNG (195-240)
+        elif button_x <= x <= button_x + button_width and 195 <= y <= 240:
+            is_paused = not is_paused
+            print(f"[INFO] {'TẠM DỪNG' if is_paused else 'TIẾP TỤC'}")
+        
+        # Kiểm tra click vào nút ĐẶT LẠI (250-295)
+        elif button_x <= x <= button_x + button_width and 250 <= y <= 295:
+            reset_count = True
+            print("[INFO] Nhấn nút ĐẶT LẠI ĐẾM")
+        
+        # Kiểm tra click vào nút LƯU KẾT QUẢ (305-350)
+        elif button_x <= x <= button_x + button_width and 305 <= y <= 350:
+            print("[INFO] Nhấn nút LƯU KẾT QUẢ (chức năng sẽ được bổ sung)")
 
 
 def process_video(vid_path):
@@ -32,12 +66,20 @@ def process_video(vid_path):
     Xử lý một video và đếm số lượng fish
     
     Args:
-        vid_path: đường dẫn đến video file
+        vid_path: đường dẫn đến video file hoặc camera index (0, 1, 2,...)
         
     Returns:
         total_count: tổng số fish đã đếm
     """
-    if not os.path.exists(vid_path):
+    global stop_counting, is_paused, reset_count
+    stop_counting = False  # Reset trạng thái dừng
+    is_paused = False      # Reset trạng thái pause
+    reset_count = False    # Reset trạng thái reset count
+    
+    # Kiểm tra nếu là camera hay file
+    is_camera = isinstance(vid_path, int)
+    
+    if not is_camera and not os.path.exists(vid_path):
         print(f"[SKIP] video not found: {vid_path}")
         return 0
 
@@ -92,7 +134,12 @@ def process_video(vid_path):
     start = time.time()
     # Re-seek to first frame
     cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-    vid_basename = os.path.basename(vid_path)
+    
+    # Xử lý tên file cho cả camera và video file
+    if isinstance(vid_path, int):
+        vid_basename = f"camera_{vid_path}"
+    else:
+        vid_basename = os.path.basename(vid_path)
 
     while True:
         ret, frame_raw = cap.read()
@@ -246,10 +293,31 @@ def process_video(vid_path):
             vis = frame.copy()
             vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count)
             
-            # Hiển thị chỉ 1 cửa sổ video chính
-            cv2.imshow('Fish Counting', vis)
+            # Tạo layout 3 cột: Info panel (trái) | Video (giữa) | Control panel (phải)
+            info_panel_width = 150
+            control_panel_width = 180
+            
+            # Tạo panel trái (thông tin)
+            info_panel = create_info_panel(info_panel_width, h, 
+                                           vid_basename, fps=30, frame_count=frame_idx)
+            
+            # Tạo panel phải (điều khiển)
+            control_panel = create_control_panel(control_panel_width, h, 
+                                                 total_count, is_paused=is_paused)
+            
+            # Ghép 3 phần lại: trái | giữa | phải
+            combined = np.hstack([info_panel, vis, control_panel])
+            
+            # Hiển thị
+            cv2.imshow('Fish Counting', combined)
+            
+            # Setup mouse callback cho panel phải
+            panel_x_start = info_panel_width + w
+            cv2.setMouseCallback('Fish Counting', handle_panel_click, 
+                               {'panel_x_start': panel_x_start, 
+                                'panel_width': control_panel_width})
 
-            # LƯU nếu bật
+            # LƯU nếu bật (chỉ lưu phần video chính)
             if SAVE_OUTPUT and writer is not None:
                 try:
                     writer.write(vis)
@@ -258,7 +326,31 @@ def process_video(vid_path):
                         print("[WARN] writer.write failed:", e)
                     writer = None
 
-            if cv2.waitKey(1) & 0xFF == ord('q'):
+            # Xử lý phím bấm
+            key = cv2.waitKey(1) & 0xFF
+            
+            # Xử lý reset count
+            if reset_count:
+                total_count = 0
+                reset_count = False
+                print("[INFO] Đã đặt lại số đếm về 0")
+            
+            # Xử lý pause
+            while is_paused:
+                key = cv2.waitKey(100) & 0xFF
+                if key == ord('q') or stop_counting:
+                    break
+                # Cập nhật lại display khi pause
+                control_panel = create_control_panel(control_panel_width, h, 
+                                                     total_count, is_paused=True)
+                combined = np.hstack([info_panel, vis, control_panel])
+                cv2.imshow('Fish Counting', combined)
+            
+            if key == ord('q') or (is_camera and key == ord('s')):
+                print("[INFO] Nhấn phím dừng")
+                break
+            if stop_counting:
+                print("[INFO] Dừng đếm theo yêu cầu")
                 break
         else:
             # Nếu không show visuals nhưng vẫn cần ghi
