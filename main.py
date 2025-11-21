@@ -54,20 +54,24 @@ class VideoProcessThread(QThread):
             from math import sqrt
             import time
             
-            # Mở video
-            if not os.path.exists(self.video_path):
+            # Kiểm tra xem là webcam hay video file
+            is_camera = isinstance(self.video_path, int)
+            
+            # Mở video/webcam
+            if not is_camera and not os.path.exists(self.video_path):
                 self.error.emit(f"Video không tồn tại: {self.video_path}")
                 return
             
             cap = cv2.VideoCapture(self.video_path)
             if not cap.isOpened():
-                self.error.emit(f"Không thể mở video: {self.video_path}")
+                source_name = f"Camera {self.video_path}" if is_camera else self.video_path
+                self.error.emit(f"Không thể mở: {source_name}")
                 return
             
             # Đọc frame đầu để init
             ret, f0 = cap.read()
             if not ret:
-                self.error.emit("Video rỗng hoặc lỗi")
+                self.error.emit("Không thể đọc frame từ nguồn video")
                 cap.release()
                 return
             
@@ -89,9 +93,11 @@ class VideoProcessThread(QThread):
             recent_motion = deque(maxlen=config.RECENT_MOTION_FRAMES)
             recent_exits = []
             
-            # Reset về frame đầu
-            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            vid_basename = os.path.basename(self.video_path)
+            # Reset về frame đầu (chỉ cho video file, không cho webcam)
+            if not is_camera:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            
+            vid_basename = f"camera_{self.video_path}" if is_camera else os.path.basename(self.video_path)
             
             # Process từng frame
             while self.is_running:
@@ -259,6 +265,8 @@ class FishCountingApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.video_path = None
+        self.is_using_camera = False
+        self.camera_index = 0
         self.video_thread = None
         self.init_ui()
         
@@ -332,10 +340,18 @@ class FishCountingApp(QMainWindow):
         count_group.setLayout(count_layout)
         control_layout.addWidget(count_group)
         
+        # Video source selection
+        source_group = QGroupBox("Nguồn Video")
+        source_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        source_layout = QVBoxLayout()
+        
+        # Layout ngang cho 2 nút
+        btn_layout = QHBoxLayout()
+        
         # Video selection button
-        self.select_video_btn = QPushButton("📁 Chọn Video")
-        self.select_video_btn.setFont(QFont("Arial", 11))
-        self.select_video_btn.setMinimumHeight(50)
+        self.select_video_btn = QPushButton("📁 File")
+        self.select_video_btn.setFont(QFont("Arial", 10))
+        self.select_video_btn.setMinimumHeight(45)
         self.select_video_btn.setStyleSheet("""
             QPushButton {
                 background-color: #3498db;
@@ -352,7 +368,49 @@ class FishCountingApp(QMainWindow):
             }
         """)
         self.select_video_btn.clicked.connect(self.select_video)
-        control_layout.addWidget(self.select_video_btn)
+        btn_layout.addWidget(self.select_video_btn)
+        
+        # Webcam button
+        self.webcam_btn = QPushButton("📷 Webcam")
+        self.webcam_btn.setFont(QFont("Arial", 10))
+        self.webcam_btn.setMinimumHeight(45)
+        self.webcam_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #9b59b6;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 10px;
+            }
+            QPushButton:hover {
+                background-color: #8e44ad;
+            }
+            QPushButton:pressed {
+                background-color: #7d3c98;
+            }
+        """)
+        self.webcam_btn.clicked.connect(self.use_webcam)
+        btn_layout.addWidget(self.webcam_btn)
+        
+        source_layout.addLayout(btn_layout)
+        
+        # Label hiển thị nguồn đã chọn
+        self.source_label = QLabel("Chưa chọn nguồn")
+        self.source_label.setWordWrap(True)
+        self.source_label.setFont(QFont("Arial", 9))
+        self.source_label.setStyleSheet("""
+            QLabel {
+                color: #7f8c8d;
+                padding: 10px;
+                background-color: #ecf0f1;
+                border-radius: 5px;
+            }
+        """)
+        self.source_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        source_layout.addWidget(self.source_label)
+        
+        source_group.setLayout(source_layout)
+        control_layout.addWidget(source_group)
         
         # Fish size selection
         fish_size_group = QGroupBox("Kích Thước Cá")
@@ -518,14 +576,26 @@ class FishCountingApp(QMainWindow):
         
         if file_path:
             self.video_path = file_path
+            self.is_using_camera = False
             self.start_btn.setEnabled(True)
+            self.source_label.setText(f"📁 {os.path.basename(file_path)}")
             self.video_label.setText(f"Video đã chọn:\n{os.path.basename(file_path)}\n\nNhấn 'Bắt Đầu Đếm'")
             print(f"[INFO] Đã chọn video: {file_path}")
     
+    def use_webcam(self):
+        """Sử dụng webcam"""
+        self.video_path = 0  # Camera index 0 (webcam mặc định)
+        self.is_using_camera = True
+        self.camera_index = 0
+        self.start_btn.setEnabled(True)
+        self.source_label.setText("📷 Webcam 0 (Mặc định)")
+        self.video_label.setText("Webcam đã chọn:\nCamera 0\n\nNhấn 'Bắt Đầu Đếm'")
+        print(f"[INFO] Sử dụng webcam: Camera 0")
+    
     def start_counting(self):
         """Bắt đầu đếm cá"""
-        if not self.video_path:
-            QMessageBox.warning(self, "Cảnh báo", "Vui lòng chọn video trước!")
+        if self.video_path is None:
+            QMessageBox.warning(self, "Cảnh báo", "Vui lòng chọn nguồn video trước!")
             return
         
         # Reset count
@@ -534,6 +604,7 @@ class FishCountingApp(QMainWindow):
         # Disable buttons
         self.start_btn.setEnabled(False)
         self.select_video_btn.setEnabled(False)
+        self.webcam_btn.setEnabled(False)
         self.fish_size_combo.setEnabled(False)
         self.stop_btn.setEnabled(True)
         
@@ -558,6 +629,7 @@ class FishCountingApp(QMainWindow):
         # Re-enable buttons
         self.start_btn.setEnabled(True)
         self.select_video_btn.setEnabled(True)
+        self.webcam_btn.setEnabled(True)
         self.fish_size_combo.setEnabled(True)
         self.stop_btn.setEnabled(False)
         
@@ -594,6 +666,7 @@ class FishCountingApp(QMainWindow):
         
         # Tạo nội dung với HTML để format đẹp hơn
         fish_type = self.fish_size_combo.currentText()
+        source_name = f"Camera {self.video_path}" if self.is_using_camera else os.path.basename(str(self.video_path))
         content = f"""
         <div style='text-align: center; padding: 20px;'>
             <h2 style='color: #27ae60; margin-bottom: 15px;'>✅ Đã Hoàn Thành!</h2>
@@ -610,7 +683,7 @@ class FishCountingApp(QMainWindow):
                 <p style='font-size: 14px; color: #7f8c8d;'>con cá</p>
             </div>
             <p style='font-size: 12px; color: #95a5a6; margin-top: 15px;'>
-                Video: {os.path.basename(self.video_path)}
+                Nguồn: {source_name}
             </p>
         </div>
         """
