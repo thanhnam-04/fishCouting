@@ -40,3 +40,48 @@ FAST_LOST_MISSED = 1
 TRACK_SPEED_THRESHOLD = 1.0
 FAST_LOST_RIGHT_MARGIN = 1000
 SAVE_EXITS = False
+
+
+# ---------------- FISH SIZE PRESETS ----------------
+FISH_PRESETS = {
+    'small': {
+        'MIN_AREA': 500,
+        'MAX_AREA': 5000,
+        'GATING_DISTANCE': 100.0,
+        'EXIT_MARGIN': 50,
+        'RECENT_EXIT_DIST': 20,
+        'COLOR_THRESH': 80,
+        'MOTION_THRESH': 12,
+    },
+    'large': {
+        'MIN_AREA': 2000,
+        'MAX_AREA': 50000000,
+        'GATING_DISTANCE': 150.0,
+        'EXIT_MARGIN': 80,
+        'RECENT_EXIT_DIST': 40,
+        'COLOR_THRESH': 85,
+        'MOTION_THRESH': 15,
+    }
+}
+
+
+def apply_preset(preset_name):
+    """Áp dụng preset cho kích thước cá"""
+    global COLOR_THRESH, MIN_AREA, MAX_AREA, GATING_DISTANCE
+    global EXIT_MARGIN, RECENT_EXIT_DIST, MOTION_THRESH
+    
+    if preset_name not in FISH_PRESETS:
+        print(f"[WARN] Preset '{preset_name}' not found, using default")
+        return
+    
+    preset = FISH_PRESETS[preset_name]
+    MIN_AREA = preset['MIN_AREA']
+    MAX_AREA = preset['MAX_AREA']
+    GATING_DISTANCE = preset['GATING_DISTANCE']
+    EXIT_MARGIN = preset['EXIT_MARGIN']
+    RECENT_EXIT_DIST = preset['RECENT_EXIT_DIST']
+    COLOR_THRESH = preset['COLOR_THRESH']
+    MOTION_THRESH = preset['MOTION_THRESH']
+    
+    print(f"[INFO] Applied preset: {preset_name.upper()}")
+    print(f"       MIN_AREA={MIN_AREA}, EXIT_MARGIN={EXIT_MARGIN}")
