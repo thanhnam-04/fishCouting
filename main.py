@@ -1,178 +1,689 @@
 """
-Main module - Giao diện chính của ứng dụng đếm cá
-Sử dụng các module xử lý để đếm cá
+Main PyQt6 Application - Giao diện đếm cá với PyQt6
 """
-import cv2
-import numpy as np
 import sys
 import os
+import cv2
+import numpy as np
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QPushButton, QLabel, QComboBox, QFileDialog, QMessageBox, QGroupBox
+)
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
+from PyQt6.QtGui import QImage, QPixmap, QFont
+
 from modules.video_processor import process_video
+from modules import config
 
-# --- HELPER FUNCTION ---
-def get_resource_path(relative_path):
-    """Get absolute path to resource, works for dev and for PyInstaller"""
-    if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
-        base_path = os.path.dirname(sys.executable)
-    else:
-        base_path = os.path.abspath(".")
-    return os.path.join(base_path, relative_path)
 
-# --- GLOBAL VARIABLES ---
-menu_choice = 0 
-start_choice = 0
+class VideoProcessThread(QThread):
+    """Thread để xử lý video không block UI"""
+    frame_ready = pyqtSignal(np.ndarray, int)  # (frame, total_count)
+    finished = pyqtSignal(int)  # total_count
+    error = pyqtSignal(str)  # error message
+    
+    def __init__(self, video_path, fish_size):
+        super().__init__()
+        self.video_path = video_path
+        self.fish_size = fish_size
+        self.is_running = True
+        
+    def run(self):
+        """Chạy video processing"""
+        try:
+            # Áp dụng preset cho kích thước cá
+            config.apply_preset(self.fish_size)
+            
+            # Tắt SHOW_VIS và SAVE_OUTPUT vì sẽ hiển thị trong PyQt6
+            config.SHOW_VIS = False
+            config.SAVE_OUTPUT = False
+            
+            # Import lại các modules để dùng config mới
+            from modules.detection import (
+                preprocess_gray, find_detections, get_bg_motion
+            )
+            from modules.tracking import (
+                create_new_track, match_detections_to_tracks,
+                update_matched_tracks, update_unmatched_tracks,
+                handle_fast_lost_tracks, handle_right_edge_exit,
+                remove_stale_tracks, purge_old_recent_exits,
+                update_track_state
+            )
+            from modules.utils import draw_visualization
+            from collections import deque
+            from math import sqrt
+            import time
+            
+            # Mở video
+            if not os.path.exists(self.video_path):
+                self.error.emit(f"Video không tồn tại: {self.video_path}")
+                return
+            
+            cap = cv2.VideoCapture(self.video_path)
+            if not cap.isOpened():
+                self.error.emit(f"Không thể mở video: {self.video_path}")
+                return
+            
+            # Đọc frame đầu để init
+            ret, f0 = cap.read()
+            if not ret:
+                self.error.emit("Video rỗng hoặc lỗi")
+                cap.release()
+                return
+            
+            h0, w0 = f0.shape[:2]
+            w = int(w0 * config.SCALE)
+            h = int(h0 * config.SCALE)
+            DET_LEFT_X = int(w * config.LEFT_DET_RATIO)
+            EXIT_X = int(w * config.RIGHT_EXIT_RATIO)
+            DET_RIGHT_X = EXIT_X
+            
+            # Reset states
+            bg_state = {'bg': None}
+            prev_gray = None
+            prev2_gray = None
+            tracks = {}
+            next_id = 1
+            frame_idx = 0
+            total_count = 0
+            recent_motion = deque(maxlen=config.RECENT_MOTION_FRAMES)
+            recent_exits = []
+            
+            # Reset về frame đầu
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            vid_basename = os.path.basename(self.video_path)
+            
+            # Process từng frame
+            while self.is_running:
+                ret, frame_raw = cap.read()
+                if not ret:
+                    break
+                
+                frame_idx += 1
+                frame = cv2.resize(frame_raw, (w, h))
+                gray = preprocess_gray(frame)
+                
+                dets = []
+                
+                # Detection
+                if frame_idx % config.DETECT_EVERY == 0:
+                    dets, _, _, _ = find_detections(
+                        frame, gray, prev_gray, prev2_gray, 
+                        DET_LEFT_X, DET_RIGHT_X, bg_state
+                    )
+                
+                # Build motion boxes
+                mboxes = []
+                cnts_m, _ = cv2.findContours(
+                    get_bg_motion(gray, bg_state), 
+                    cv2.RETR_EXTERNAL, 
+                    cv2.CHAIN_APPROX_SIMPLE
+                )
+                for c in cnts_m:
+                    a = cv2.contourArea(c)
+                    if a < 30:
+                        continue
+                    bx, by, bw_box, bh = cv2.boundingRect(c)
+                    mboxes.append((bx, by, bw_box, bh))
+                recent_motion.append(list(mboxes))
+                
+                # Predict
+                pred_boxes = []
+                track_ids = []
+                track_preds = []
+                for tid, t in list(tracks.items()):
+                    st = t['kf'].predict()
+                    pred_cx = float(st[0])
+                    pred_cy = float(st[1])
+                    pred_boxes.append([
+                        pred_cx - t['bbox'][2] / 2.0, 
+                        pred_cy - t['bbox'][3] / 2.0,
+                        pred_cx + t['bbox'][2] / 2.0, 
+                        pred_cy + t['bbox'][3] / 2.0
+                    ])
+                    track_ids.append(tid)
+                    track_preds.append((pred_cx, pred_cy, st))
+                
+                # Matching
+                if len(tracks) > 0 and len(dets) > 0:
+                    matches, unmatched_t, unmatched_d = match_detections_to_tracks(
+                        tracks, track_ids, track_preds, dets
+                    )
+                    
+                    update_matched_tracks(tracks, track_ids, matches, dets)
+                    update_unmatched_tracks(tracks, track_ids, unmatched_t)
+                    
+                    # FAST-LOST handling
+                    counted_fast_lost, recent_exits = handle_fast_lost_tracks(
+                        tracks, EXIT_X, frame_idx, recent_exits, vid_basename
+                    )
+                    total_count += len(counted_fast_lost)
+                    
+                    # Unmatched detections -> new tracks
+                    for j in unmatched_d:
+                        if j < 0 or j >= len(dets):
+                            continue
+                        det = dets[j]
+                        bx, by, bw_box, bh_box = det['bbox']
+                        cx, cy = det['centroid']
+                        right_edge_det = bx + bw_box
+                        
+                        if right_edge_det >= (EXIT_X - config.EXIT_MARGIN):
+                            continue
+                        
+                        skip_due_recent_exit = False
+                        for re in recent_exits:
+                            if frame_idx - re['frame'] > config.RECENT_EXIT_TTL:
+                                continue
+                            dist = sqrt((cx - re['cx']) ** 2 + (cy - re['cy']) ** 2)
+                            if dist <= config.RECENT_EXIT_DIST:
+                                skip_due_recent_exit = True
+                                break
+                        
+                        if skip_due_recent_exit:
+                            continue
+                        
+                        tracks[next_id] = create_new_track(next_id, det)
+                        next_id += 1
+                
+                else:
+                    # No existing tracks
+                    if len(dets) > 0:
+                        for det in dets:
+                            bx, by, bw_box, bh_box = det['bbox']
+                            cx, cy = det['centroid']
+                            right_edge_det = bx + bw_box
+                            
+                            if right_edge_det >= (EXIT_X - config.EXIT_MARGIN):
+                                continue
+                            
+                            skip_due_recent_exit = False
+                            for re in recent_exits:
+                                if frame_idx - re['frame'] > config.RECENT_EXIT_TTL:
+                                    continue
+                                dist = sqrt((cx - re['cx']) ** 2 + (cy - re['cy']) ** 2)
+                                if dist <= config.RECENT_EXIT_DIST:
+                                    skip_due_recent_exit = True
+                                    break
+                            
+                            if skip_due_recent_exit:
+                                continue
+                            
+                            tracks[next_id] = create_new_track(next_id, det)
+                            next_id += 1
+                
+                # CHECK RIGHT-EDGE ENTRY
+                counted_right_edge, recent_exits = handle_right_edge_exit(
+                    tracks, EXIT_X, config.EXIT_MARGIN, frame_idx, recent_exits, vid_basename
+                )
+                total_count += len(counted_right_edge)
+                
+                # Remove stale tracks
+                remove_stale_tracks(tracks)
+                
+                # Purge old recent_exits
+                recent_exits = purge_old_recent_exits(recent_exits, frame_idx)
+                
+                # Update track state
+                update_track_state(tracks)
+                
+                # Visualization
+                vis = frame.copy()
+                vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count)
+                
+                # Emit frame để hiển thị
+                self.frame_ready.emit(vis, total_count)
+                
+                # Shift gray buffers
+                prev2_gray = prev_gray
+                prev_gray = gray
+                
+                # Delay nhỏ để không quá nhanh
+                self.msleep(30)
+            
+            # Done
+            cap.release()
+            self.finished.emit(total_count)
+            
+        except Exception as e:
+            self.error.emit(f"Lỗi xử lý video: {str(e)}")
+    
+    def stop(self):
+        """Dừng thread"""
+        self.is_running = False
 
-def draw_button(screen, x, y, w, h, text, bg_color, text_color, border_color):
-    """Vẽ nút bấm đẹp với viền và bóng"""
-    # Bóng nút (shadow)
-    cv2.rectangle(screen, (x+5, y+5), (x+w+5, y+h+5), (30, 30, 30), -1)
-    # Nền nút
-    cv2.rectangle(screen, (x, y), (x+w, y+h), bg_color, -1)
-    # Viền nút
-    cv2.rectangle(screen, (x, y), (x+w, y+h), border_color, 3)
-    # Text
-    text_size = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)[0]
-    text_x = x + (w - text_size[0]) // 2
-    text_y = y + (h + text_size[1]) // 2
-    cv2.putText(screen, text, (text_x, text_y), 
-                cv2.FONT_HERSHEY_SIMPLEX, 0.7, text_color, 2)
 
-def handle_menu_click(event, x, y, flags, param):
-    """Xử lý click chuột trên menu"""
-    global menu_choice
+class FishCountingApp(QMainWindow):
+    """Main Application Window"""
     
-    if event == cv2.EVENT_LBUTTONDOWN:
-        if 175 <= y <= 235 and 150 <= x <= 450:
-            print("Nguoi dung chon DEM TIEP")
-            menu_choice = 1
-        elif 260 <= y <= 320 and 150 <= x <= 450:
-            print("Nguoi dung chon THOAT")
-            menu_choice = 2
+    def __init__(self):
+        super().__init__()
+        self.video_path = None
+        self.video_thread = None
+        self.init_ui()
+        
+    def init_ui(self):
+        """Khởi tạo giao diện"""
+        self.setWindowTitle("Hệ Thống Đếm Cá")
+        self.setGeometry(100, 100, 1200, 700)
+        
+        # Main widget và layout
+        main_widget = QWidget()
+        self.setCentralWidget(main_widget)
+        main_layout = QHBoxLayout(main_widget)
+        
+        # === LEFT SIDE: Video Display (3/4) ===
+        self.video_label = QLabel()
+        self.video_label.setMinimumSize(800, 600)
+        self.video_label.setMaximumSize(1600, 1200)
+        self.video_label.setScaledContents(True)
+        self.video_label.setStyleSheet("""
+            QLabel {
+                background-color: #2b2b2b;
+                border: 2px solid #555;
+                border-radius: 5px;
+            }
+        """)
+        self.video_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        
+        # Placeholder text
+        placeholder_font = QFont("Arial", 16)
+        self.video_label.setFont(placeholder_font)
+        self.video_label.setText("Chưa có video\n\nNhấn 'Chọn Video' để bắt đầu")
+        self.video_label.setStyleSheet("""
+            QLabel {
+                background-color: #2b2b2b;
+                border: 2px solid #555;
+                border-radius: 5px;
+                color: #888;
+            }
+        """)
+        
+        # === RIGHT SIDE: Control Panel (1/4) ===
+        control_panel = QWidget()
+        control_layout = QVBoxLayout(control_panel)
+        control_layout.setSpacing(15)
+        control_layout.setContentsMargins(10, 10, 10, 10)
+        
+        # Title
+        title_label = QLabel("BẢNG ĐIỀU KHIỂN")
+        title_label.setFont(QFont("Arial", 14, QFont.Weight.Bold))
+        title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title_label.setStyleSheet("color: #2c3e50; padding: 10px;")
+        control_layout.addWidget(title_label)
+        
+        # Count display
+        count_group = QGroupBox("Số Lượng Đã Đếm")
+        count_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        count_layout = QVBoxLayout()
+        
+        self.count_label = QLabel("0")
+        self.count_label.setFont(QFont("Arial", 36, QFont.Weight.Bold))
+        self.count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.count_label.setStyleSheet("""
+            QLabel {
+                color: #27ae60;
+                background-color: #ecf0f1;
+                border-radius: 10px;
+                padding: 20px;
+            }
+        """)
+        count_layout.addWidget(self.count_label)
+        count_group.setLayout(count_layout)
+        control_layout.addWidget(count_group)
+        
+        # Video selection button
+        self.select_video_btn = QPushButton("📁 Chọn Video")
+        self.select_video_btn.setFont(QFont("Arial", 11))
+        self.select_video_btn.setMinimumHeight(50)
+        self.select_video_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #3498db;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 10px;
+            }
+            QPushButton:hover {
+                background-color: #2980b9;
+            }
+            QPushButton:pressed {
+                background-color: #21618c;
+            }
+        """)
+        self.select_video_btn.clicked.connect(self.select_video)
+        control_layout.addWidget(self.select_video_btn)
+        
+        # Fish size selection
+        fish_size_group = QGroupBox("Kích Thước Cá")
+        fish_size_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        fish_size_layout = QVBoxLayout()
+        
+        self.fish_size_combo = QComboBox()
+        self.fish_size_combo.addItem("🐟 Cá Nhỏ", "small")
+        self.fish_size_combo.addItem("🐋 Cá To", "large")
+        self.fish_size_combo.setFont(QFont("Arial", 11))
+        self.fish_size_combo.setMinimumHeight(40)
+        self.fish_size_combo.setStyleSheet("""
+            QComboBox {
+                background-color: white;
+                color: black;
+                border: 2px solid #bdc3c7;
+                border-radius: 5px;
+                padding: 5px;
+                padding-left: 10px;
+            }
+            QComboBox:hover {
+                border: 2px solid #3498db;
+                background-color: #f8f9fa;
+            }
+            QComboBox:on {
+                background-color: white;
+                color: black;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 30px;
+            }
+            QComboBox::down-arrow {
+                image: none;
+                border-left: 5px solid transparent;
+                border-right: 5px solid transparent;
+                border-top: 5px solid #333;
+                width: 0;
+                height: 0;
+            }
+            QComboBox QAbstractItemView {
+                background-color: white;
+                color: black;
+                selection-background-color: #e3f2fd;
+                selection-color: black;
+                border: 1px solid #bdc3c7;
+                outline: none;
+            }
+            QComboBox QAbstractItemView::item {
+                padding: 8px;
+                color: black;
+            }
+            QComboBox QAbstractItemView::item:hover {
+                background-color: #e3f2fd;
+                color: black;
+            }
+            QComboBox QAbstractItemView::item:selected {
+                background-color: #bbdefb;
+                color: black;
+            }
+        """)
+        fish_size_layout.addWidget(self.fish_size_combo)
+        
+        # Info label
+        info_label = QLabel("Chọn kích thước cá trước khi bắt đầu đếm")
+        info_label.setWordWrap(True)
+        info_label.setFont(QFont("Arial", 8))
+        info_label.setStyleSheet("color: #7f8c8d; padding: 5px;")
+        fish_size_layout.addWidget(info_label)
+        
+        fish_size_group.setLayout(fish_size_layout)
+        control_layout.addWidget(fish_size_group)
+        
+        # Start button
+        self.start_btn = QPushButton("▶️ Bắt Đầu Đếm")
+        self.start_btn.setFont(QFont("Arial", 12, QFont.Weight.Bold))
+        self.start_btn.setMinimumHeight(60)
+        self.start_btn.setEnabled(False)
+        self.start_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #27ae60;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 15px;
+            }
+            QPushButton:hover:enabled {
+                background-color: #229954;
+            }
+            QPushButton:pressed:enabled {
+                background-color: #1e8449;
+            }
+            QPushButton:disabled {
+                background-color: #95a5a6;
+            }
+        """)
+        self.start_btn.clicked.connect(self.start_counting)
+        control_layout.addWidget(self.start_btn)
+        
+        # Stop button
+        self.stop_btn = QPushButton("⏹️ Dừng")
+        self.stop_btn.setFont(QFont("Arial", 11))
+        self.stop_btn.setMinimumHeight(50)
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #e67e22;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 10px;
+            }
+            QPushButton:hover:enabled {
+                background-color: #d35400;
+            }
+            QPushButton:pressed:enabled {
+                background-color: #ba4a00;
+            }
+            QPushButton:disabled {
+                background-color: #95a5a6;
+            }
+        """)
+        self.stop_btn.clicked.connect(self.stop_counting)
+        control_layout.addWidget(self.stop_btn)
+        
+        # Spacer
+        control_layout.addStretch()
+        
+        # Exit button
+        exit_btn = QPushButton("❌ Thoát")
+        exit_btn.setFont(QFont("Arial", 11, QFont.Weight.Bold))
+        exit_btn.setMinimumHeight(50)
+        exit_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #c0392b;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 10px;
+            }
+            QPushButton:hover {
+                background-color: #a93226;
+            }
+            QPushButton:pressed {
+                background-color: #922b21;
+            }
+        """)
+        exit_btn.clicked.connect(self.close_application)
+        control_layout.addWidget(exit_btn)
+        
+        # Add panels to main layout
+        main_layout.addWidget(self.video_label, 3)  # 3/4
+        main_layout.addWidget(control_panel, 1)     # 1/4
+        
+    def select_video(self):
+        """Chọn file video"""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Chọn Video",
+            "",
+            "Video Files (*.mp4 *.avi *.mov *.mkv);;All Files (*)"
+        )
+        
+        if file_path:
+            self.video_path = file_path
+            self.start_btn.setEnabled(True)
+            self.video_label.setText(f"Video đã chọn:\n{os.path.basename(file_path)}\n\nNhấn 'Bắt Đầu Đếm'")
+            print(f"[INFO] Đã chọn video: {file_path}")
+    
+    def start_counting(self):
+        """Bắt đầu đếm cá"""
+        if not self.video_path:
+            QMessageBox.warning(self, "Cảnh báo", "Vui lòng chọn video trước!")
+            return
+        
+        # Reset count
+        self.count_label.setText("0")
+        
+        # Disable buttons
+        self.start_btn.setEnabled(False)
+        self.select_video_btn.setEnabled(False)
+        self.fish_size_combo.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+        
+        # Get fish size
+        fish_size = self.fish_size_combo.currentData()
+        
+        # Create and start thread
+        self.video_thread = VideoProcessThread(self.video_path, fish_size)
+        self.video_thread.frame_ready.connect(self.update_frame)
+        self.video_thread.finished.connect(self.video_finished)
+        self.video_thread.error.connect(self.video_error)
+        self.video_thread.start()
+        
+        print(f"[INFO] Bắt đầu xử lý video với kích thước: {fish_size}")
+    
+    def stop_counting(self):
+        """Dừng quá trình đếm"""
+        if self.video_thread and self.video_thread.isRunning():
+            self.video_thread.stop()
+            self.video_thread.wait()
+            
+        # Re-enable buttons
+        self.start_btn.setEnabled(True)
+        self.select_video_btn.setEnabled(True)
+        self.fish_size_combo.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        
+        print("[INFO] Đã dừng xử lý video")
+    
+    def update_frame(self, frame, total_count):
+        """Update frame lên video label"""
+        # Convert OpenCV BGR to RGB
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        h, w, ch = rgb_frame.shape
+        bytes_per_line = ch * w
+        
+        # Convert to QImage
+        qt_image = QImage(rgb_frame.data, w, h, bytes_per_line, QImage.Format.Format_RGB888)
+        
+        # Convert to QPixmap and display
+        pixmap = QPixmap.fromImage(qt_image)
+        self.video_label.setPixmap(pixmap)
+        
+        # Update count
+        self.count_label.setText(str(total_count))
+    
+    def video_finished(self, total_count):
+        """Xử lý khi video hoàn thành"""
+        self.start_btn.setEnabled(True)
+        self.select_video_btn.setEnabled(True)
+        self.fish_size_combo.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        
+        # Tạo custom message box đẹp hơn
+        msg_box = QMessageBox(self)
+        msg_box.setWindowTitle("🎉 Hoàn Thành Đếm Cá")
+        msg_box.setIcon(QMessageBox.Icon.NoIcon)  # Bỏ icon để không có khoảng trắng
+        
+        # Tạo nội dung với HTML để format đẹp hơn
+        fish_type = self.fish_size_combo.currentText()
+        content = f"""
+        <div style='text-align: center; padding: 20px;'>
+            <h2 style='color: #27ae60; margin-bottom: 15px;'>✅ Đã Hoàn Thành!</h2>
+            <p style='font-size: 14px; color: #555; margin-bottom: 10px;'>
+                Loại cá: <b>{fish_type}</b>
+            </p>
+            <div style='background-color: #e8f5e9; padding: 20px; border-radius: 10px; margin: 15px 0;'>
+                <p style='font-size: 16px; color: #2c3e50; margin-bottom: 5px;'>
+                    <b>Tổng Số Lượng Đã Đếm:</b>
+                </p>
+                <p style='font-size: 48px; color: #27ae60; font-weight: bold; margin: 10px 0;'>
+                    {total_count}
+                </p>
+                <p style='font-size: 14px; color: #7f8c8d;'>con cá</p>
+            </div>
+            <p style='font-size: 12px; color: #95a5a6; margin-top: 15px;'>
+                Video: {os.path.basename(self.video_path)}
+            </p>
+        </div>
+        """
+        msg_box.setText(content)
+        
+        # Style cho message box
+        msg_box.setStyleSheet("""
+            QMessageBox {
+                background-color: white;
+            }
+            QMessageBox QLabel {
+                color: black;
+                min-width: 400px;
+            }
+            QPushButton {
+                background-color: #27ae60;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 8px 20px;
+                font-size: 12px;
+                font-weight: bold;
+                min-width: 80px;
+            }
+            QPushButton:hover {
+                background-color: #229954;
+            }
+            QPushButton:pressed {
+                background-color: #1e8449;
+            }
+        """)
+        
+        # Đổi text nút OK
+        msg_box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        ok_button = msg_box.button(QMessageBox.StandardButton.Ok)
+        ok_button.setText("✓ Đóng")
+        
+        msg_box.exec()
+        
+        print(f"[INFO] Hoàn thành. Tổng số: {total_count}")
+    
+    def video_error(self, error_msg):
+        """Xử lý lỗi"""
+        self.start_btn.setEnabled(True)
+        self.select_video_btn.setEnabled(True)
+        self.fish_size_combo.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        
+        QMessageBox.critical(self, "Lỗi", error_msg)
+        print(f"[ERROR] {error_msg}")
+    
+    def close_application(self):
+        """Đóng ứng dụng"""
+        # Stop video thread if running
+        if self.video_thread and self.video_thread.isRunning():
+            self.video_thread.stop()
+            self.video_thread.wait()
+        
+        self.close()
 
-def handle_start_click(event, x, y, flags, param):
-    """Xử lý click chuột trên màn hình bắt đầu"""
-    global start_choice
-    
-    if event == cv2.EVENT_LBUTTONDOWN:
-        if 200 <= y <= 260 and 150 <= x <= 450:
-            print("Nguoi dung chon BAT DAU DEM")
-            start_choice = 1
-        elif 285 <= y <= 345 and 150 <= x <= 450:
-            print("Nguoi dung chon THOAT")
-            start_choice = 2
 
-def show_start_screen():
-    """Hiển thị màn hình bắt đầu"""
-    global start_choice
-    start_choice = 0
+def main():
+    """Main function"""
+    app = QApplication(sys.argv)
     
-    # Tạo background gradient
-    start_screen = np.zeros((400, 600, 3), dtype="uint8")
-    for i in range(400):
-        color_val = int(20 + (i / 400) * 40)
-        start_screen[i, :] = [color_val, color_val//2, color_val//3]
+    # Set application style
+    app.setStyle('Fusion')
     
-    # Tiêu đề với viền
-    title = "HE THONG DEM CA"
-    cv2.putText(start_screen, title, (102, 72), 
-                cv2.FONT_HERSHEY_DUPLEX, 1.5, (0, 0, 0), 5)
-    cv2.putText(start_screen, title, (100, 70), 
-                cv2.FONT_HERSHEY_DUPLEX, 1.5, (0, 255, 255), 3)
+    window = FishCountingApp()
+    window.show()
     
-    # Icon cá (vẽ đơn giản)
-    cv2.ellipse(start_screen, (300, 130), (40, 20), 0, 0, 360, (0, 200, 255), -1)
-    cv2.circle(start_screen, (310, 125), 3, (0, 0, 0), -1)
-    pts = np.array([[340, 130], [360, 120], [360, 140]], np.int32)
-    cv2.fillPoly(start_screen, [pts], (0, 200, 255))
-    
-    # Subtitle
-    cv2.putText(start_screen, "Chao mung ban den voi he thong!", (115, 165), 
-                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 200, 200), 2)
-    
-    # Nút "BẮT ĐẦU ĐẾM"
-    draw_button(start_screen, 150, 200, 300, 60, "BAT DAU DEM", 
-                (50, 200, 50), (255, 255, 255), (0, 255, 0))
-    
-    # Nút "THOÁT"
-    draw_button(start_screen, 150, 285, 300, 60, "THOAT", 
-                (50, 50, 200), (255, 255, 255), (0, 100, 255))
-    
-    cv2.imshow("He Thong Dem Ca", start_screen)
-    cv2.setMouseCallback("He Thong Dem Ca", handle_start_click)
-    
-    # Chờ người dùng chọn
-    while start_choice == 0:
-        if cv2.waitKey(10) & 0xFF == 27:  # ESC key
-            start_choice = 2
-            break
-    
-    cv2.destroyAllWindows()
-    return start_choice
+    sys.exit(app.exec())
 
-# --- MAIN LOOP ---
-# Hiển thị màn hình bắt đầu
-if show_start_screen() == 2:
-    print("Người dùng thoát trước khi bắt đầu.")
-    sys.exit(0)
 
-while True:
-    # Nhập đường dẫn video (có thể thay đổi)
-    SOURCE_PATH = get_resource_path("poc2.mp4") 
-    # SOURCE_PATH = 0  # Uncomment để sử dụng webcam
-    
-    # Xử lý video và đếm cá sử dụng module
-    print(f"Bắt đầu xử lý video: {SOURCE_PATH}")
-    total_count = process_video(SOURCE_PATH)
-    
-    # Hiển thị menu kết quả
-    menu_choice = 0 
-    
-    # Tạo background gradient
-    menu_screen = np.zeros((380, 600, 3), dtype="uint8")
-    for i in range(380):
-        color_val = int(50 + (i / 380) * 30)
-        menu_screen[i, :] = [color_val//3, color_val//2, color_val]
-    
-    # Tiêu đề
-    title = "KET QUA DEM CA"
-    cv2.putText(menu_screen, title, (127, 57), 
-                cv2.FONT_HERSHEY_DUPLEX, 1.4, (0, 0, 0), 5)
-    cv2.putText(menu_screen, title, (125, 55), 
-                cv2.FONT_HERSHEY_DUPLEX, 1.4, (0, 255, 255), 3)
-    
-    # Khung kết quả
-    cv2.rectangle(menu_screen, (100, 90), (500, 150), (255, 255, 255), 3)
-    cv2.rectangle(menu_screen, (100, 90), (500, 150), (50, 150, 50), -1)
-    
-    # Hiển thị số lượng
-    count_text = f"TONG SO LUONG: {total_count}"
-    text_size = cv2.getTextSize(count_text, cv2.FONT_HERSHEY_DUPLEX, 1.0, 2)[0]
-    text_x = (600 - text_size[0]) // 2
-    cv2.putText(menu_screen, count_text, (text_x, 128), 
-                cv2.FONT_HERSHEY_DUPLEX, 1.0, (255, 255, 255), 2)
-    
-    # Nút "ĐẾM TIẾP"
-    draw_button(menu_screen, 150, 175, 300, 60, "DEM TIEP", 
-                (50, 200, 50), (255, 255, 255), (0, 255, 0))
-    
-    # Nút "THOÁT"
-    draw_button(menu_screen, 150, 260, 300, 60, "THOAT", 
-                (50, 50, 200), (255, 255, 255), (0, 100, 255))
-    
-    cv2.imshow("Ket Qua", menu_screen)
-    cv2.setMouseCallback("Ket Qua", handle_menu_click)    # Chờ người dùng chọn
-    while menu_choice == 0:
-        if cv2.waitKey(10) & 0xFF == 27:  # ESC key
-            menu_choice = 2 
-            break
-    
-    # Xử lý lựa chọn
-    if menu_choice == 1:
-        print("Bắt đầu phiên đếm mới...")
-        cv2.destroyAllWindows()
-        continue 
-    elif menu_choice == 2:
-        print("Kết thúc hệ thống.")
-        cv2.destroyAllWindows()
-        break 
-
-print("Đã thoát chương trình.")
+if __name__ == '__main__':
+    main()

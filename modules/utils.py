@@ -43,8 +43,4 @@ def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
         cv2.putText(vis, f"{tid}", (int(cx) + 5, int(cy)), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
     
-    # Vẽ count
-    cv2.putText(vis, f"Count(exit right): {total_count}", 
-               (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
-    
     return vis
