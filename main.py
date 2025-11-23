@@ -22,10 +22,11 @@ class VideoProcessThread(QThread):
     finished = pyqtSignal(int)  # total_count
     error = pyqtSignal(str)  # error message
     
-    def __init__(self, video_path, fish_size):
+    def __init__(self, video_path, fish_size, rotate_camera=False):
         super().__init__()
         self.video_path = video_path
         self.fish_size = fish_size
+        self.rotate_camera = rotate_camera
         self.is_running = True
         
     def run(self):
@@ -106,6 +107,11 @@ class VideoProcessThread(QThread):
                     break
                 
                 frame_idx += 1
+                
+                # Xoay frame 90 độ sang phải nếu cần (cho camera)
+                if self.rotate_camera and is_camera:
+                    frame_raw = cv2.rotate(frame_raw, cv2.ROTATE_90_CLOCKWISE)
+                
                 frame = cv2.resize(frame_raw, (w, h))
                 gray = preprocess_gray(frame)
                 
@@ -268,6 +274,7 @@ class FishCountingApp(QMainWindow):
         self.is_using_camera = False
         self.camera_index = 0
         self.video_thread = None
+        self.rotate_camera = False  # Xoay camera 90 độ sang phải
         self.init_ui()
         
     def init_ui(self):
@@ -370,8 +377,8 @@ class FishCountingApp(QMainWindow):
         self.select_video_btn.clicked.connect(self.select_video)
         btn_layout.addWidget(self.select_video_btn)
         
-        # Webcam button
-        self.webcam_btn = QPushButton("📷 Webcam")
+        # Camera button
+        self.webcam_btn = QPushButton("📷 Camera")
         self.webcam_btn.setFont(QFont("Arial", 10))
         self.webcam_btn.setMinimumHeight(45)
         self.webcam_btn.setStyleSheet("""
@@ -577,20 +584,25 @@ class FishCountingApp(QMainWindow):
         if file_path:
             self.video_path = file_path
             self.is_using_camera = False
+            self.rotate_camera = False  # Tắt xoay cho video file
             self.start_btn.setEnabled(True)
             self.source_label.setText(f"📁 {os.path.basename(file_path)}")
             self.video_label.setText(f"Video đã chọn:\n{os.path.basename(file_path)}\n\nNhấn 'Bắt Đầu Đếm'")
             print(f"[INFO] Đã chọn video: {file_path}")
     
     def use_webcam(self):
-        """Sử dụng webcam"""
-        self.video_path = 0  # Camera index 0 (webcam mặc định)
+        """Sử dụng camera"""
+        # Đặt camera_index trước (có thể thay đổi: 0, 1, 2...)
+        self.camera_index = 1  # ✅ THAY ĐỔI GIÁ TRỊ NÀY để chọn camera khác
+        # Sau đó gán vào video_path
+        self.video_path = self.camera_index
         self.is_using_camera = True
-        self.camera_index = 0
+        self.rotate_camera = True  # ✅ BẬT XOAY FRAME 90° cho camera ngoài
         self.start_btn.setEnabled(True)
-        self.source_label.setText("📷 Webcam 0 (Mặc định)")
-        self.video_label.setText("Webcam đã chọn:\nCamera 0\n\nNhấn 'Bắt Đầu Đếm'")
-        print(f"[INFO] Sử dụng webcam: Camera 0")
+        # Hiển thị đúng số camera
+        self.source_label.setText(f"📷 Camera {self.camera_index}")
+        self.video_label.setText(f"Camera đã chọn:\nCamera {self.camera_index}\n\nNhấn 'Bắt Đầu Đếm'")
+        print(f"[INFO] Sử dụng camera: Camera {self.camera_index}")
     
     def start_counting(self):
         """Bắt đầu đếm cá"""
@@ -612,7 +624,7 @@ class FishCountingApp(QMainWindow):
         fish_size = self.fish_size_combo.currentData()
         
         # Create and start thread
-        self.video_thread = VideoProcessThread(self.video_path, fish_size)
+        self.video_thread = VideoProcessThread(self.video_path, fish_size, self.rotate_camera)
         self.video_thread.frame_ready.connect(self.update_frame)
         self.video_thread.finished.connect(self.video_finished)
         self.video_thread.error.connect(self.video_error)
@@ -628,12 +640,18 @@ class FishCountingApp(QMainWindow):
             
         # Re-enable buttons
         self.start_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
         self.select_video_btn.setEnabled(True)
         self.webcam_btn.setEnabled(True)
         self.fish_size_combo.setEnabled(True)
-        self.stop_btn.setEnabled(False)
         
-        print("[INFO] Đã dừng xử lý video")
+        # Reset count label
+        self.count_label.setText("0")
+        
+        # Reset video label về placeholder
+        self.video_label.setText("Đã dừng đếm\n\nChọn nguồn mới để tiếp tục")
+        
+        print("[INFO] Đã dừng xử lý video - UI đã reset")
     
     def update_frame(self, frame, total_count):
         """Update frame lên video label"""
@@ -654,10 +672,12 @@ class FishCountingApp(QMainWindow):
     
     def video_finished(self, total_count):
         """Xử lý khi video hoàn thành"""
+        # Enable lại TẤT CẢ các nút
+        self.stop_btn.setEnabled(False)
         self.start_btn.setEnabled(True)
         self.select_video_btn.setEnabled(True)
+        self.webcam_btn.setEnabled(True)
         self.fish_size_combo.setEnabled(True)
-        self.stop_btn.setEnabled(False)
         
         # Tạo custom message box đẹp hơn
         msg_box = QMessageBox(self)
@@ -684,6 +704,9 @@ class FishCountingApp(QMainWindow):
             </div>
             <p style='font-size: 12px; color: #95a5a6; margin-top: 15px;'>
                 Nguồn: {source_name}
+            </p>
+            <p style='font-size: 11px; color: #3498db; margin-top: 10px;'>
+                💡 Bạn có thể chọn nguồn mới để tiếp tục đếm
             </p>
         </div>
         """
@@ -723,7 +746,7 @@ class FishCountingApp(QMainWindow):
         
         msg_box.exec()
         
-        print(f"[INFO] Hoàn thành. Tổng số: {total_count}")
+        print(f"[INFO] Video hoàn thành - Tổng đếm: {total_count} - UI đã reset")
     
     def video_error(self, error_msg):
         """Xử lý lỗi"""

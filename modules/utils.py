@@ -168,9 +168,9 @@ def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
     # (Không có code vẽ gì cả - chỉ return frame gốc với số đếm)
     
     # Chỉ vẽ số đếm ở góc (không hiển thị "Count:" để tránh lộ thông tin)
-    cv2.rectangle(vis, (5, 5), (100, 45), (0, 0, 0), -1)
-    cv2.rectangle(vis, (5, 5), (100, 45), (0, 255, 0), 2)
-    cv2.putText(vis, f"{total_count}", 
-               (35, 32), cv2.FONT_HERSHEY_DUPLEX, 1.0, (0, 255, 255), 2)
+    # cv2.rectangle(vis, (5, 5), (100, 45), (0, 0, 0), -1)
+    # cv2.rectangle(vis, (5, 5), (100, 45), (0, 255, 0), 2)
+    # cv2.putText(vis, f"{total_count}", 
+    #            (35, 32), cv2.FONT_HERSHEY_DUPLEX, 1.0, (0, 255, 255), 2)
     
     return vis
