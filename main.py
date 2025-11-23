@@ -7,13 +7,29 @@ import cv2
 import numpy as np
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QLabel, QComboBox, QFileDialog, QMessageBox, QGroupBox
+    QPushButton, QLabel, QComboBox, QFileDialog, QMessageBox, QGroupBox, QInputDialog
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt6.QtGui import QImage, QPixmap, QFont
 
 from modules.video_processor import process_video
 from modules import config
+
+
+def check_available_cameras():
+    """Kiểm tra các camera có sẵn"""
+    available = []
+    for i in range(5):  # Thử từ 0-4
+        cap = cv2.VideoCapture(i, cv2.CAP_DSHOW)  # Windows backend
+        if cap.isOpened():
+            ret, frame = cap.read()
+            if ret:
+                available.append(i)
+                print(f"[INFO] Camera {i}: OK - Resolution: {frame.shape[1]}x{frame.shape[0]}")
+            cap.release()
+        else:
+            print(f"[INFO] Camera {i}: Không khả dụng")
+    return available
 
 
 class VideoProcessThread(QThread):
@@ -63,10 +79,18 @@ class VideoProcessThread(QThread):
                 self.error.emit(f"Video không tồn tại: {self.video_path}")
                 return
             
-            cap = cv2.VideoCapture(self.video_path)
+            # Mở với backend DirectShow cho Windows camera
+            if is_camera:
+                cap = cv2.VideoCapture(self.video_path, cv2.CAP_DSHOW)
+                if not cap.isOpened():
+                    # Thử lại không dùng backend
+                    cap = cv2.VideoCapture(self.video_path)
+            else:
+                cap = cv2.VideoCapture(self.video_path)
+            
             if not cap.isOpened():
                 source_name = f"Camera {self.video_path}" if is_camera else self.video_path
-                self.error.emit(f"Không thể mở: {source_name}")
+                self.error.emit(f"Không thể mở: {source_name}\n\nKiểm tra:\n• Quyền camera trong Windows Settings\n• Đóng app khác đang dùng camera")
                 return
             
             # Đọc frame đầu để init
@@ -592,17 +616,36 @@ class FishCountingApp(QMainWindow):
     
     def use_webcam(self):
         """Sử dụng camera"""
-        # Đặt camera_index trước (có thể thay đổi: 0, 1, 2...)
-        self.camera_index = 1  # ✅ THAY ĐỔI GIÁ TRỊ NÀY để chọn camera khác
-        # Sau đó gán vào video_path
+        # Tự động quét camera có sẵn
+        print("[INFO] Đang quét camera...")
+        available_cameras = check_available_cameras()
+        
+        if not available_cameras:
+            QMessageBox.critical(self, "Lỗi Camera", 
+                "❌ Không tìm thấy camera nào!\n\n"
+                "Kiểm tra:\n"
+                "• Camera đã kết nối?\n"
+                "• Driver camera đã cài?\n"
+                "• Quyền camera: Settings → Privacy → Camera\n"
+                "  - Bật 'Camera access'\n"
+                "  - Bật 'Let desktop apps access camera'\n"
+                "• Đóng app khác đang dùng camera (Teams, Zoom...)\n"
+                "• Thêm Python vào Firewall (Private & Public)")
+            return
+        
+        # Tự động lấy camera đầu tiên tìm thấy
+        self.camera_index = available_cameras[0]
+        print(f"[INFO] Tìm thấy {len(available_cameras)} camera: {available_cameras}")
+        print(f"[INFO] Tự động chọn Camera {self.camera_index}")
+        
+        # Gán camera đã chọn
         self.video_path = self.camera_index
         self.is_using_camera = True
-        self.rotate_camera = True  # ✅ BẬT XOAY FRAME 90° cho camera ngoài
+        self.rotate_camera = True  # Bật xoay frame 90° cho camera ngoài
         self.start_btn.setEnabled(True)
         # Hiển thị đúng số camera
         self.source_label.setText(f"📷 Camera {self.camera_index}")
         self.video_label.setText(f"Camera đã chọn:\nCamera {self.camera_index}\n\nNhấn 'Bắt Đầu Đếm'")
-        print(f"[INFO] Sử dụng camera: Camera {self.camera_index}")
     
     def start_counting(self):
         """Bắt đầu đếm cá"""
