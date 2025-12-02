@@ -38,6 +38,7 @@ FAST_LOST_RIGHT_MARGIN = 1000   # px: margin để xem xét (nên chỉnh tùy c
 SAVE_EXITS = False          
 OPTICAL_FLOW_MG_THR = 1.2
 RECENT_MOTION_FRAMES = 6
+USE_OPTICAL_FLOW = False        # ✅ Tắt optical flow để tăng tốc độ xử lý
 # ----------------------------------------------------------------
 
 # Simple Kalman with state [cx, cy, vx, vy]
@@ -134,8 +135,11 @@ def get_frame_diff_motion(gray, prev):
     return m
 
 def get_flow_motion(prev_gray_local, gray):
-    if prev_gray_local is None:
+    # ✅ BỎ QUA OPTICAL FLOW để tăng tốc
+    if not USE_OPTICAL_FLOW or prev_gray_local is None:
         return np.zeros_like(gray, dtype=np.uint8), 0.0
+    
+    # Code cũ (chỉ chạy nếu USE_OPTICAL_FLOW = True)
     flow = cv2.calcOpticalFlowFarneback(prev_gray_local, gray, None,
                                         0.5, 3, 15, 3, 5, 1.2, 0)
     mag, ang = cv2.cartToPolar(flow[...,0], flow[...,1])
@@ -160,12 +164,20 @@ def find_detections(frame, gray, prev_gray_loc, prev2_gray_loc, DET_LEFT_X, DET_
     bg_motion = get_bg_motion(gray, bg_state)
     diff1 = get_frame_diff_motion(gray, prev_gray_loc)
     diff2 = get_frame_diff_motion(gray, prev2_gray_loc)
-    flow_mask, mg = get_flow_motion(prev_gray_loc, gray)
+    
+    # ✅ CHỈ CHẠY OPTICAL FLOW NẾU BẬT
+    if USE_OPTICAL_FLOW:
+        flow_mask, mg = get_flow_motion(prev_gray_loc, gray)
+    else:
+        flow_mask = np.zeros_like(gray, dtype=np.uint8)
+        mg = 0.0
+    
     color_mask = get_color_mask(frame)
 
     combined_motion = cv2.bitwise_or(bg_motion, diff1)
     combined_motion = cv2.bitwise_or(combined_motion, diff2)
-    combined_motion = cv2.bitwise_or(combined_motion, flow_mask)
+    if USE_OPTICAL_FLOW:
+        combined_motion = cv2.bitwise_or(combined_motion, flow_mask)
 
     combined = cv2.bitwise_and(combined_motion, color_mask)
     combined = cv2.medianBlur(combined, 5)

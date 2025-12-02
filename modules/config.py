@@ -19,6 +19,7 @@ DETECT_EVERY = 1
 ALPHA_BG = 0.01
 MOTION_THRESH = 12
 OPTICAL_FLOW_MG_THR = 1.2
+USE_OPTICAL_FLOW = False  # ✅ TẮT optical flow để tăng tốc
 RECENT_MOTION_FRAMES = 6
 
 # ---------------- TRACKING CONFIG ----------------
