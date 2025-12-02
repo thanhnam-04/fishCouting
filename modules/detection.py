@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 from modules.config import (
     COLOR_THRESH, MIN_AREA, MAX_AREA, ALPHA_BG, 
-    MOTION_THRESH, OPTICAL_FLOW_MG_THR
+    MOTION_THRESH, OPTICAL_FLOW_MG_THR, USE_OPTICAL_FLOW
 )
 
 
@@ -44,8 +44,9 @@ def get_frame_diff_motion(gray, prev):
 
 
 def get_flow_motion(prev_gray_local, gray):
-    """Phát hiện chuyển động bằng optical flow"""
-    if prev_gray_local is None:
+    """Phát hiện chuyển động bằng optical flow - ✅ ĐANG TẮT"""
+    # ✅ TẮT OPTICAL FLOW để tăng tốc độ xử lý
+    if not USE_OPTICAL_FLOW or prev_gray_local is None:
         return np.zeros_like(gray, dtype=np.uint8), 0.0
     
     flow = cv2.calcOpticalFlowFarneback(prev_gray_local, gray, None,
@@ -83,10 +84,11 @@ def find_detections(frame, gray, prev_gray_loc, prev2_gray_loc, DET_LEFT_X, DET_
     flow_mask, mg = get_flow_motion(prev_gray_loc, gray)
     color_mask = get_color_mask(frame)
 
-    # Kết hợp các motion masks
+    # Kết hợp các motion masks (✅ BỎ OPTICAL FLOW)
     combined_motion = cv2.bitwise_or(bg_motion, diff1)
     combined_motion = cv2.bitwise_or(combined_motion, diff2)
-    combined_motion = cv2.bitwise_or(combined_motion, flow_mask)
+    # ✅ KHÔNG dùng optical flow nữa
+    # combined_motion = cv2.bitwise_or(combined_motion, flow_mask)
 
     # Kết hợp với color mask
     combined = cv2.bitwise_and(combined_motion, color_mask)
