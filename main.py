@@ -274,8 +274,8 @@ class VideoProcessThread(QThread):
                 prev2_gray = prev_gray
                 prev_gray = gray
                 
-                # Delay nhỏ để không quá nhanh
-                self.msleep(30)
+                # ✅ BỎ DELAY để xử lý nhanh hơn (như open_cv.py)
+                # self.msleep(30)  # Đã tắt - gây chậm 30ms/frame
             
             # Done
             cap.release()

@@ -7,38 +7,50 @@ from math import sqrt
 
 # ---------------- GLOBAL CONFIG (có thể chỉnh) ----------------
 VIDEO_LIST = [r"C:\Users\ADMIN\Downloads\fish\poc2.mp4"] 
-SCALE = 0.4
-COLOR_THRESH = 80
-MIN_AREA = 500
-MAX_AREA = 50000000
-ALPHA_BG = 0.01
-MOTION_THRESH = 12
-DETECT_EVERY = 1
-MAX_AGE = 1
-GATING_DISTANCE = 100.0
-GATING_SPEED_SCALE = 3.0
-EXIT_MARGIN = 50
-RIGHT_EXIT_RATIO = 0.9  # vị trí vạch đỏ = 0.95 * chiều rộng
-LEFT_DET_RATIO = 0.05    # chỉ detect khi centroid >= 0.3 * width
-MIN_TRACK_AGE = 2        # track phải tồn tại >= frames mới được đếm
-RECENT_EXIT_TTL = 15     # frames để recent_exits còn hiệu lực
-RECENT_EXIT_DIST = 20    # px khoảng cách centroid để coi là trùng exit
-RIGHTWARD_MIN_TRAVEL = 3
-VERBOSE = True
-SHOW_VIS = True
+
+# VIDEO PROCESSING
+SCALE = 0.4                 # Tỷ lệ resize video (0.4 = 40% kích thước gốc) - giảm để xử lý nhanh hơn
+SHOW_VIS = True             # Hiển thị visualization (True/False)
+VERBOSE = True              # In log chi tiết ra console (True/False)
+
+# DETECTION CONFIG
+COLOR_THRESH = 80           # Ngưỡng độ tối (V channel trong HSV). Tăng = nhạy hơn với vùng tối
+MIN_AREA = 500              # Diện tích tối thiểu (px²) để coi là cá. Giảm = phát hiện cá nhỏ hơn
+MAX_AREA = 50000000         # Diện tích tối đa (px²) để loại bỏ vùng quá lớn
+DETECT_EVERY = 1            # Chạy detection mỗi N frames (1=mọi frame, 3=mỗi 3 frames). Tăng = nhanh hơn
+
+# MOTION DETECTION CONFIG
+ALPHA_BG = 0.01             # Tốc độ cập nhật background (0.01 = chậm, 0.1 = nhanh)
+MOTION_THRESH = 12          # Ngưỡng chuyển động. Giảm = nhạy hơn với chuyển động nhỏ
+
+# TRACKING CONFIG
+MAX_AGE = 1                 # Số frame tối đa track bị mất trước khi xóa (1 = xóa ngay, 3 = giữ lâu hơn)
+GATING_DISTANCE = 100.0     # Khoảng cách tối đa (px) để match detection với track
+GATING_SPEED_SCALE = 3.0    # Hệ số tăng gating theo tốc độ (track nhanh = gating lớn hơn)
+
+# EXIT/COUNTING CONFIG
+EXIT_MARGIN = 50             # Margin (px) từ EXIT_X để coi như đã exit. Giảm = đếm chính xác hơn
+RIGHT_EXIT_RATIO = 0.9      # Vị trí vạch đỏ (exit line) = 0.9 * chiều rộng frame
+LEFT_DET_RATIO = 0.05       # Chỉ detect khi centroid >= 0.05 * chiều rộng (bỏ qua vùng trái)
+MIN_TRACK_AGE = 2           # Track phải tồn tại >= N frames mới được đếm. Giảm = đếm sớm hơn
+RECENT_EXIT_TTL = 15        # Số frames để lưu recent_exits (tránh đếm trùng)
+RECENT_EXIT_DIST = 20       # Khoảng cách (px) centroid để coi là trùng với exit trước đó
+RIGHTWARD_MIN_TRAVEL = 3    # (Không dùng trong code hiện tại)
 
 
-SAVE_OUTPUT = True       
-OUTPUT_PATH = "output.mp4" 
+# OUTPUT CONFIG
+SAVE_OUTPUT = True          # Lưu video output ra file (True/False)
+OUTPUT_PATH = "output.mp4"  # Đường dẫn file output
 # --------------------------------------------------------------
 
-FAST_LOST_MISSED = 1            # nếu missed >= giá trị này => xem xét fast-lost
-TRACK_SPEED_THRESHOLD = 1.0     # px/frame: vận tốc ngang lớn => xem là 'fast'
-FAST_LOST_RIGHT_MARGIN = 1000   # px: margin để xem xét (nên chỉnh tùy camera)
-SAVE_EXITS = False          
-OPTICAL_FLOW_MG_THR = 1.2
-RECENT_MOTION_FRAMES = 6
-USE_OPTICAL_FLOW = False        # ✅ Tắt optical flow để tăng tốc độ xử lý
+# ADVANCED CONFIG (Không nên sửa trừ khi hiểu rõ)
+FAST_LOST_MISSED = 1            # Số frame bị missed trước khi xem xét fast-lost
+TRACK_SPEED_THRESHOLD = 1.0     # Tốc độ ngang (px/frame) để coi là 'fast'. Giảm = phát hiện cá chậm hơn
+FAST_LOST_RIGHT_MARGIN = 1000   # Margin (px) từ EXIT_X để xem xét fast-lost
+SAVE_EXITS = False              # Lưu ảnh crop của cá exit (True/False) - Không dùng trong code này
+OPTICAL_FLOW_MG_THR = 1.2       # Ngưỡng magnitude cho optical flow (không dùng vì đã tắt)
+RECENT_MOTION_FRAMES = 6        # Số frames lưu lịch sử motion gần đây
+USE_OPTICAL_FLOW = False        # ✅ TẮT optical flow để tăng tốc độ xử lý (2x nhanh hơn)
 # ----------------------------------------------------------------
 
 # Simple Kalman with state [cx, cy, vx, vy]
