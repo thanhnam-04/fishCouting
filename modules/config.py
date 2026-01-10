@@ -9,9 +9,16 @@ SAVE_OUTPUT = True
 OUTPUT_PATH = "output.mp4"
 VERBOSE = True
 
+# Camera flip options (cho camera bị ngược)
+# 0: lật theo trục dọc (vertical flip - lật trên/dưới)
+# 1: lật theo trục ngang (horizontal flip - lật trái/phải) 
+# -1: lật cả hai trục (180 độ)
+# None: không lật
+CAMERA_FLIP = 0  # Đổi thành 1 hoặc -1 nếu cần
+
 # ---------------- DETECTION CONFIG ----------------
-COLOR_THRESH = 80
-MIN_AREA = 500
+COLOR_THRESH = 60
+MIN_AREA = 100
 MAX_AREA = 50000000
 DETECT_EVERY = 1
 
@@ -51,7 +58,7 @@ FISH_PRESETS = {
         'GATING_DISTANCE': 100.0,
         'EXIT_MARGIN': 50,
         'RECENT_EXIT_DIST': 20,
-        'COLOR_THRESH': 80,
+        'COLOR_THRESH': 160,
         'MOTION_THRESH': 12,
     },
     'large': {

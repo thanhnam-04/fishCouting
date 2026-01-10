@@ -38,11 +38,12 @@ class VideoProcessThread(QThread):
     finished = pyqtSignal(int)  # total_count
     error = pyqtSignal(str)  # error message
     
-    def __init__(self, video_path, fish_size, rotate_camera=False):
+    def __init__(self, video_path, fish_size, rotate_camera=False, camera_rotation=0):
         super().__init__()
         self.video_path = video_path
         self.fish_size = fish_size
         self.rotate_camera = rotate_camera
+        self.camera_rotation = camera_rotation  # 0-3
         self.is_running = True
         
     def run(self):
@@ -132,9 +133,14 @@ class VideoProcessThread(QThread):
                 
                 frame_idx += 1
                 
-                # Xoay frame 90 độ sang phải nếu cần (cho camera)
-                if self.rotate_camera and is_camera:
-                    frame_raw = cv2.rotate(frame_raw, cv2.ROTATE_90_CLOCKWISE)
+                # Xoay frame theo cài đặt camera_rotation
+                if is_camera and self.camera_rotation > 0:
+                    if self.camera_rotation == 1:  # Lật dọc
+                        frame_raw = cv2.flip(frame_raw, 0)
+                    elif self.camera_rotation == 2:  # Lật ngang
+                        frame_raw = cv2.flip(frame_raw, 1)
+                    elif self.camera_rotation == 3:  # Xoay 180°
+                        frame_raw = cv2.flip(frame_raw, -1)
                 
                 frame = cv2.resize(frame_raw, (w, h))
                 gray = preprocess_gray(frame)
@@ -299,6 +305,7 @@ class FishCountingApp(QMainWindow):
         self.camera_index = 0
         self.video_thread = None
         self.rotate_camera = False  # Xoay camera 90 độ sang phải
+        self.camera_rotation = 0  # 0: không xoay, 1: lật dọc, 2: lật ngang, 3: xoay 180°
         self.init_ui()
         
     def init_ui(self):
@@ -515,6 +522,42 @@ class FishCountingApp(QMainWindow):
         fish_size_group.setLayout(fish_size_layout)
         control_layout.addWidget(fish_size_group)
         
+        # Camera rotation selection (chỉ hiển khi dùng camera)
+        self.rotation_group = QGroupBox("🔄 Xoay Camera")
+        self.rotation_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        self.rotation_group.setVisible(False)  # Ẩn mặc định
+        rotation_layout = QVBoxLayout()
+        
+        self.rotation_btn = QPushButton("❌ Không xoay")
+        self.rotation_btn.setFont(QFont("Arial", 10))
+        self.rotation_btn.setMinimumHeight(45)
+        self.rotation_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #16a085;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 10px;
+            }
+            QPushButton:hover {
+                background-color: #138d75;
+            }
+            QPushButton:pressed {
+                background-color: #0e6655;
+            }
+        """)
+        self.rotation_btn.clicked.connect(self.toggle_rotation)
+        rotation_layout.addWidget(self.rotation_btn)
+        
+        rotation_info = QLabel("Click để thay đổi hướng camera")
+        rotation_info.setWordWrap(True)
+        rotation_info.setFont(QFont("Arial", 8))
+        rotation_info.setStyleSheet("color: #7f8c8d; padding: 5px;")
+        rotation_layout.addWidget(rotation_info)
+        
+        self.rotation_group.setLayout(rotation_layout)
+        control_layout.addWidget(self.rotation_group)
+        
         # Start button
         self.start_btn = QPushButton("▶️ Bắt Đầu Đếm")
         self.start_btn.setFont(QFont("Arial", 12, QFont.Weight.Bold))
@@ -595,6 +638,14 @@ class FishCountingApp(QMainWindow):
         # Add panels to main layout
         main_layout.addWidget(self.video_label, 3)  # 3/4
         main_layout.addWidget(control_panel, 1)     # 1/4
+    
+    def toggle_rotation(self):
+        """Đổi trạng thái xoay camera"""
+        self.camera_rotation = (self.camera_rotation + 1) % 4
+        rotation_icons = ["❌", "↕️", "↔️", "🔄"]
+        rotation_names = ["Không xoay", "Lật dọc", "Lật ngang", "Xoay 180°"]
+        self.rotation_btn.setText(f"{rotation_icons[self.camera_rotation]} {rotation_names[self.camera_rotation]}")
+        print(f"[INFO] Xoay camera: {rotation_names[self.camera_rotation]}")
         
     def select_video(self):
         """Chọn file video"""
@@ -609,6 +660,7 @@ class FishCountingApp(QMainWindow):
             self.video_path = file_path
             self.is_using_camera = False
             self.rotate_camera = False  # Tắt xoay cho video file
+            self.rotation_group.setVisible(False)  # Ẩn nút xoay cho video file
             self.start_btn.setEnabled(True)
             self.source_label.setText(f"📁 {os.path.basename(file_path)}")
             self.video_label.setText(f"Video đã chọn:\n{os.path.basename(file_path)}\n\nNhấn 'Bắt Đầu Đếm'")
@@ -616,7 +668,7 @@ class FishCountingApp(QMainWindow):
     
     def use_webcam(self):
         """Sử dụng camera"""
-        # Tự động quét camera có sẵn
+        # Quét camera có sẵn
         print("[INFO] Đang quét camera...")
         available_cameras = check_available_cameras()
         
@@ -633,15 +685,39 @@ class FishCountingApp(QMainWindow):
                 "• Thêm Python vào Firewall (Private & Public)")
             return
         
-        # Tự động lấy camera đầu tiên tìm thấy
-        self.camera_index = available_cameras[0]
         print(f"[INFO] Tìm thấy {len(available_cameras)} camera: {available_cameras}")
-        print(f"[INFO] Tự động chọn Camera {self.camera_index}")
+        
+        # Nếu chỉ có 1 camera, tự động chọn không cần hỏi
+        if len(available_cameras) == 1:
+            self.camera_index = available_cameras[0]
+            print(f"[INFO] Tự động chọn Camera {self.camera_index}")
+        else:
+            # Nếu có nhiều camera, cho phép chọn
+            items = [f"Camera {idx}" for idx in available_cameras]
+            
+            # Hiển thị hộp thoại chọn camera
+            item, ok = QInputDialog.getItem(
+                self,
+                "Chọn Camera",
+                "Chọn camera bạn muốn sử dụng:",
+                items,
+                0,  # Chọn camera đầu tiên mặc định
+                False
+            )
+            
+            if ok and item:
+                # Lấy số camera từ chuỗi "Camera X"
+                self.camera_index = int(item.split()[-1])
+                print(f"[INFO] Đã chọn Camera {self.camera_index}")
+            else:
+                print("[INFO] Người dùng hủy chọn camera")
+                return
         
         # Gán camera đã chọn
         self.video_path = self.camera_index
         self.is_using_camera = True
         self.rotate_camera = True  # Bật xoay frame 90° cho camera ngoài
+        self.rotation_group.setVisible(True)  # Hiện nút xoay cho camera
         self.start_btn.setEnabled(True)
         # Hiển thị đúng số camera
         self.source_label.setText(f"📷 Camera {self.camera_index}")
@@ -667,7 +743,7 @@ class FishCountingApp(QMainWindow):
         fish_size = self.fish_size_combo.currentData()
         
         # Create and start thread
-        self.video_thread = VideoProcessThread(self.video_path, fish_size, self.rotate_camera)
+        self.video_thread = VideoProcessThread(self.video_path, fish_size, self.rotate_camera, self.camera_rotation)
         self.video_thread.frame_ready.connect(self.update_frame)
         self.video_thread.finished.connect(self.video_finished)
         self.video_thread.error.connect(self.video_error)

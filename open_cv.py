@@ -408,6 +408,17 @@ for vid_path in VIDEO_LIST:
                     continue
                 recent_exits.append({'cx': float(cx_hist), 'cy': float(cy_hist), 'frame': frame_idx})
                 bx,by,bw_box,bh_box = t['bbox']
+                
+                # Estimate area from bbox
+                bbox_area = bw_box * bh_box
+                TWO_FISH_AREA_THRESHOLD = 3700
+                if bbox_area > TWO_FISH_AREA_THRESHOLD:
+                    count_increment = 2
+                    if VERBOSE:
+                        print(f"[2_FISH_DETECTED_FAST_LOST] tid={tid} bbox_area={bbox_area:.0f} > {TWO_FISH_AREA_THRESHOLD} -> count as 2")
+                else:
+                    count_increment = 1
+                
                 x1c = int(max(0, bx)); y1c = int(max(0, by))
                 x2c = int(min(w, bx + bw_box)); y2c = int(min(h, by + bh_box))
                 pad = int(0.12 * max(bw_box, bh_box))
@@ -416,10 +427,10 @@ for vid_path in VIDEO_LIST:
                 if VERBOSE:
                     print(f"[FAST_LOST_COUNT] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} pred_cx={pred_cx:.1f} TOTAL_BEFORE={total_count}")
                 # log thay vì ghi CSV
-                print({'frame':frame_idx, 'id':tid, 'pred_cx':pred_cx, 'prev_cx':t.get('prev_cx',''), 'bbox':str(t['bbox']), 'reason':'fast_lost'})
-                total_count += 1
+                print({'frame':frame_idx, 'id':tid, 'pred_cx':pred_cx, 'prev_cx':t.get('prev_cx',''), 'bbox':str(t['bbox']), 'reason':'fast_lost', 'count': count_increment})
+                total_count += count_increment
                 if VERBOSE:
-                    print(f"[FAST_LOST_COUNT] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} TOTAL={total_count}")
+                    print(f"[FAST_LOST_COUNT] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} +{count_increment} TOTAL={total_count}")
                 try:
                     del tracks[tid]
                 except Exception:
@@ -494,14 +505,27 @@ for vid_path in VIDEO_LIST:
                     cx_hist = (bx + bx + bw_box) / 2.0
                     cy_hist = (by + by + bh_box) / 2.0
                 recent_exits.append({'cx': float(cx_hist), 'cy': float(cy_hist), 'frame': frame_idx})
+                
+                # Estimate area from bbox (approximation)
+                bbox_area = bw_box * bh_box
+                
+                # If area is large (>3700), count as 2 fish
+                TWO_FISH_AREA_THRESHOLD = 3700
+                if bbox_area > TWO_FISH_AREA_THRESHOLD:
+                    count_increment = 2
+                    if VERBOSE:
+                        print(f"[2_FISH_DETECTED] tid={tid} bbox_area={bbox_area:.0f} > {TWO_FISH_AREA_THRESHOLD} -> count as 2")
+                else:
+                    count_increment = 1
+                
                 # không lưu crop, chỉ log
                 st = t['kf'].state()
                 pred_cx = float(st[0])
                 prev_cx = t.get('prev_cx', None)
-                print({'frame':frame_idx, 'id':tid, 'pred_cx':pred_cx, 'prev_cx':prev_cx if prev_cx is not None else '', 'bbox':str(t['bbox']), 'reason':'right_edge'})
-                total_count += 1
+                print({'frame':frame_idx, 'id':tid, 'pred_cx':pred_cx, 'prev_cx':prev_cx if prev_cx is not None else '', 'bbox':str(t['bbox']), 'reason':'right_edge', 'count': count_increment})
+                total_count += count_increment
                 if VERBOSE:
-                    print(f"[EXIT_IMMEDIATE] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} right_edge={right_edge:.1f} EXIT_X={EXIT_X} TOTAL={total_count}")
+                    print(f"[EXIT_IMMEDIATE] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} right_edge={right_edge:.1f} EXIT_X={EXIT_X} +{count_increment} TOTAL={total_count}")
                 if tid in tracks:
                     del tracks[tid]
 
@@ -533,13 +557,29 @@ for vid_path in VIDEO_LIST:
                 for d in dets:
                     bx,by,bw_box,bh_box = d['bbox']
                     cv2.rectangle(vis, (int(bx),int(by)), (int(bx+bw_box), int(by+bh_box)), (0,255,0), 1)
+            
+            # Draw tracks with color coding based on bbox area
+            TWO_FISH_AREA_THRESHOLD = 3700
             for tid, t in tracks.items():
                 bx,by,bw_box,bh_box = t['bbox']
                 cx,cy = t['centroid']
-                color = (0,255,255)
+                bbox_area = bw_box * bh_box
+                
+                # Magenta for merged fish (area > 3700), Cyan for normal
+                if bbox_area > TWO_FISH_AREA_THRESHOLD:
+                    color = (255, 0, 255)  # Magenta (BGR)
+                else:
+                    color = (0, 255, 255)  # Cyan (BGR)
+                
                 cv2.rectangle(vis, (int(bx),int(by)), (int(bx+bw_box), int(by+bh_box)), color, 2)
                 cv2.circle(vis, (int(cx), int(cy)), 3, color, -1)
-                cv2.putText(vis, f"{tid}", (int(cx)+5,int(cy)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color,1)
+                
+                # Add (x2) label for merged fish
+                label = f"{tid}"
+                if bbox_area > TWO_FISH_AREA_THRESHOLD:
+                    label = f"{tid} (x2)"
+                cv2.putText(vis, label, (int(cx)+5,int(cy)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+            
             cv2.putText(vis, f"Count(exit right): {total_count}", (10,20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,0,0),2)
             
             # Hiển thị cửa sổ video gốc

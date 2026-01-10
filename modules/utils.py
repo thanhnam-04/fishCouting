@@ -40,6 +40,10 @@ def draw_panel_button(panel, x, y, w, h, text, icon_type=None, is_active=False):
         # Icon SAVE (đĩa)
         cv2.rectangle(panel, (icon_x, icon_y-8), (icon_x+16, icon_y+8), (255, 255, 0), 2)
         cv2.rectangle(panel, (icon_x+2, icon_y-8), (icon_x+14, icon_y-3), (255, 255, 0), -1)
+    elif icon_type == "rotate":
+        # Icon ROTATE (mũi tên xoay tròn)
+        cv2.ellipse(panel, (icon_x+8, icon_y), (8, 8), 0, 90, 360, (255, 100, 255), 2)
+        cv2.arrowedLine(panel, (icon_x+8, icon_y-8), (icon_x+4, icon_y-10), (255, 100, 255), 2)
     
     # Text
     text_size = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0]
@@ -51,7 +55,7 @@ def draw_panel_button(panel, x, y, w, h, text, icon_type=None, is_active=False):
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
 
 
-def create_control_panel(width, height, total_count, is_paused=False):
+def create_control_panel(width, height, total_count, is_paused=False, camera_rotation=0):
     """Tạo panel điều khiển bên phải"""
     panel = np.ones((height, width, 3), dtype=np.uint8) * 50  # Nền xám đậm
     
@@ -72,24 +76,37 @@ def create_control_panel(width, height, total_count, is_paused=False):
     
     # Các nút chức năng
     button_width = width - 20
-    button_height = 45
+    button_height = 40  # Giảm từ 45 xuống 40
     button_x = 10
+    button_spacing = 5  # Khoảng cách giữa các nút
+    
+    y_pos = 130
     
     # Nút DỪNG ĐẾM
-    draw_panel_button(panel, button_x, 140, button_width, button_height, 
+    draw_panel_button(panel, button_x, y_pos, button_width, button_height, 
                      "DUNG DEM", icon_type="stop")
+    y_pos += button_height + button_spacing
     
     # Nút TẠM DỪNG
-    draw_panel_button(panel, button_x, 195, button_width, button_height, 
+    draw_panel_button(panel, button_x, y_pos, button_width, button_height, 
                      "TAM DUNG" if not is_paused else "TIEP TUC", 
                      icon_type="pause", is_active=is_paused)
+    y_pos += button_height + button_spacing
     
     # Nút ĐẶT LẠI ĐẾM
-    draw_panel_button(panel, button_x, 250, button_width, button_height, 
+    draw_panel_button(panel, button_x, y_pos, button_width, button_height, 
                      "DAT LAI", icon_type="reset")
+    y_pos += button_height + button_spacing
+    
+    # Nút XOAY CAMERA với trạng thái hiện tại
+    rotation_names = ["Khong xoay", "Lat doc", "Lat ngang", "Xoay 180"]
+    rotation_text = rotation_names[camera_rotation]
+    draw_panel_button(panel, button_x, y_pos, button_width, button_height, 
+                     rotation_text, icon_type="rotate")
+    y_pos += button_height + button_spacing
     
     # Nút LƯU KẾT QUẢ
-    draw_panel_button(panel, button_x, 305, button_width, button_height, 
+    draw_panel_button(panel, button_x, y_pos, button_width, button_height, 
                      "LUU KET QUA", icon_type="save")
     
     # Hướng dẫn
@@ -148,7 +165,7 @@ def create_info_panel(width, height, vid_name="Camera", fps=0, frame_count=0):
 
 def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
     """
-    Vẽ visualization lên frame
+    Vẽ visualization lên frame - CHỈ HIỂN THỊ KHUNG DETECT CÁ
     Args:
         vis: frame để vẽ
         tracks: dict của tracks
@@ -158,19 +175,42 @@ def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
         h: chiều cao frame
         total_count: số lượng đã đếm
     """
-    # ẨN tất cả các vạch và tracking để người dùng không biết cách đếm
-    # Không vẽ detection line
-    # Không vẽ exit line
-    # Không vẽ bounding boxes
-    # Không vẽ track IDs
+    # ❌ ĐÃ BỎ: Không vẽ detection lines nữa
+    # cv2.line(vis, (DET_LEFT_X, 0), (DET_LEFT_X, h), (0, 255, 255), 2)
+    # cv2.line(vis, (EXIT_X, 0), (EXIT_X, h), (0, 0, 255), 2)
     
-    # Chỉ hiển thị video gốc sạch sẽ
-    # (Không có code vẽ gì cả - chỉ return frame gốc với số đếm)
+    # ❌ ĐÃ BỎ: Không vẽ label cho các lines
+    # cv2.putText(vis, "DETECT", (DET_LEFT_X + 5, 30), ...)
+    # cv2.putText(vis, "EXIT", (EXIT_X + 5, 30), ...)
     
-    # Chỉ vẽ số đếm ở góc (không hiển thị "Count:" để tránh lộ thông tin)
-    # cv2.rectangle(vis, (5, 5), (100, 45), (0, 0, 0), -1)
-    # cv2.rectangle(vis, (5, 5), (100, 45), (0, 255, 0), 2)
-    # cv2.putText(vis, f"{total_count}", 
-    #            (35, 32), cv2.FONT_HERSHEY_DUPLEX, 1.0, (0, 255, 255), 2)
+    # ✅ Vẽ detections (khung mỏng, gọn gàng, đẹp mắt)
+    for det in dets:
+        bx, by, bw, bh = det['bbox']
+        
+        # Vẽ khung mỏng màu xanh lá sáng
+        cv2.rectangle(vis, (bx, by), (bx + bw, by + bh), (50, 255, 50), 2)
+        
+        # Vẽ centroid nhỏ gọn
+        cx, cy = det['centroid']
+        cv2.circle(vis, (int(cx), int(cy)), 3, (50, 255, 50), -1)
+    
+    # ✅ Vẽ tracks (khung mỏng, gọn gàng, đẹp mắt)
+    for tid, t in tracks.items():
+        bx, by, bw, bh = t['bbox']
+        bx, by = int(bx), int(by)
+        bw, bh = int(bw), int(bh)
+        
+        # Vẽ khung mỏng màu xanh lá sáng
+        cv2.rectangle(vis, (bx, by), (bx + bw, by + bh), (50, 255, 50), 2)
+        
+        # Vẽ centroid nhỏ gọn
+        cx = int(bx + bw / 2)
+        cy = int(by + bh / 2)
+        cv2.circle(vis, (cx, cy), 3, (50, 255, 50), -1)
+    
+    # ❌ ĐÃ BỎ: Không vẽ số đếm ở góc trên bên trái nữa
+    # cv2.rectangle(vis, (5, 5), (120, 50), (0, 0, 0), -1)
+    # cv2.rectangle(vis, (5, 5), (120, 50), (0, 255, 0), 2)
+    # cv2.putText(vis, f"Count: {total_count}", ...)
     
     return vis
