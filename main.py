@@ -34,17 +34,20 @@ def check_available_cameras():
 
 class VideoProcessThread(QThread):
     """Thread để xử lý video không block UI"""
-    frame_ready = pyqtSignal(np.ndarray, int)  # (frame, total_count)
+    frame_ready = pyqtSignal(np.ndarray, int, float)  # (frame, total_count, fps)
     finished = pyqtSignal(int)  # total_count
     error = pyqtSignal(str)  # error message
     
-    def __init__(self, video_path, fish_size, rotate_camera=False, camera_rotation=0):
+    def __init__(self, video_path, fish_size, rotate_camera=False, camera_rotation=0, camera_flip=False, save_output=False, output_path=None):
         super().__init__()
         self.video_path = video_path
         self.fish_size = fish_size
         self.rotate_camera = rotate_camera
-        self.camera_rotation = camera_rotation  # 0-3
+        self.camera_rotation = camera_rotation  # 0: 0°, 1: 90°, 2: 180°, 3: 270°
+        self.camera_flip = camera_flip  # Lật trái/phải
         self.is_running = True
+        self.save_output = save_output  # Có lưu output không
+        self.output_path = output_path  # Đường dẫn file output
         
     def run(self):
         """Chạy video processing"""
@@ -63,7 +66,7 @@ class VideoProcessThread(QThread):
             from modules.tracking import (
                 create_new_track, match_detections_to_tracks,
                 update_matched_tracks, update_unmatched_tracks,
-                handle_fast_lost_tracks, handle_right_edge_exit,
+                handle_fast_lost_tracks, handle_bottom_edge_exit,
                 remove_stale_tracks, purge_old_recent_exits,
                 update_track_state
             )
@@ -94,6 +97,22 @@ class VideoProcessThread(QThread):
                 self.error.emit(f"Không thể mở: {source_name}\n\nKiểm tra:\n• Quyền camera trong Windows Settings\n• Đóng app khác đang dùng camera")
                 return
             
+            # ✅ ĐỌC FPS TỪ VIDEO/CAMERA NGAY TỪ ĐẦU
+            if is_camera:
+                fps = cap.get(cv2.CAP_PROP_FPS)
+                if fps <= 0 or fps > 120:
+                    fps = 20  # Camera của bạn là 20 FPS
+                print(f"[INFO] Camera FPS: {fps:.1f}")
+            else:
+                fps = cap.get(cv2.CAP_PROP_FPS)
+                if fps <= 0 or fps > 120:
+                    fps = 30  # Fallback
+                print(f"[INFO] Video file FPS: {fps:.1f}")
+            
+            # ✅ TÍNH DELAY CHO MỖI FRAME (giây)
+            frame_delay = 1.0 / fps
+            print(f"[INFO] Target delay: {frame_delay*1000:.1f}ms/frame")
+            
             # Đọc frame đầu để init
             ret, f0 = cap.read()
             if not ret:
@@ -101,12 +120,24 @@ class VideoProcessThread(QThread):
                 cap.release()
                 return
             
+            # ✅ Áp dụng xoay/flip cho frame đầu tiên (để tính size đúng)
+            if is_camera and self.camera_rotation > 0:
+                if self.camera_rotation == 1:
+                    f0 = cv2.rotate(f0, cv2.ROTATE_90_CLOCKWISE)
+                elif self.camera_rotation == 2:
+                    f0 = cv2.rotate(f0, cv2.ROTATE_180)
+                elif self.camera_rotation == 3:
+                    f0 = cv2.rotate(f0, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            
+            if is_camera and self.camera_flip:
+                f0 = cv2.flip(f0, 1)
+            
             h0, w0 = f0.shape[:2]
             w = int(w0 * config.SCALE)
             h = int(h0 * config.SCALE)
-            DET_LEFT_X = int(w * config.LEFT_DET_RATIO)
-            EXIT_X = int(w * config.RIGHT_EXIT_RATIO)
-            DET_RIGHT_X = EXIT_X
+            DET_TOP_Y = int(h * config.TOP_DET_RATIO)
+            EXIT_Y = int(h * config.BOTTOM_EXIT_RATIO)
+            DET_BOTTOM_Y = EXIT_Y
             
             # Reset states
             bg_state = {'bg': None}
@@ -125,22 +156,59 @@ class VideoProcessThread(QThread):
             
             vid_basename = f"camera_{self.video_path}" if is_camera else os.path.basename(self.video_path)
             
+            # Khởi tạo VideoWriter nếu cần lưu output
+            out_writer = None
+            if self.save_output and self.output_path and not is_camera:
+                fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+                # Sử dụng FPS đã đọc ở trên
+                out_writer = cv2.VideoWriter(self.output_path, fourcc, fps, (w, h))
+                print(f"[INFO] Lưu output vào: {self.output_path} (FPS: {fps})")
+            
+            # ✅ THÊM: Tracking thời gian xử lý
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if not is_camera else 0
+            frame_count = 0
+            start_time = time.time()
+            
+            if not is_camera and total_frames > 0:
+                duration = total_frames / fps
+                print(f"[INFO] Video: {total_frames} frames, {duration:.1f}s @ {fps:.1f} FPS")
+            
             # Process từng frame
             while self.is_running:
+                # ✅ Đánh dấu thời điểm bắt đầu xử lý frame
+                frame_start_time = time.time()
+                
                 ret, frame_raw = cap.read()
                 if not ret:
+                    # ✅ Log thống kê khi kết thúc
+                    elapsed = time.time() - start_time
+                    actual_fps = frame_count / elapsed if elapsed > 0 else 0
+                    print(f"[INFO] Hoàn thành: {frame_count} frames trong {elapsed:.1f}s (Tốc độ thực: {actual_fps:.1f} FPS)")
                     break
                 
                 frame_idx += 1
+                frame_count += 1
                 
-                # Xoay frame theo cài đặt camera_rotation
+                # ✅ Log tiến độ mỗi 1 giây (số frames = fps)
+                if not is_camera and frame_count % int(fps) == 0 and total_frames > 0:
+                    elapsed = time.time() - start_time
+                    progress = (frame_count / total_frames * 100)
+                    current_fps = frame_count / elapsed if elapsed > 0 else 0
+                    eta = (elapsed / frame_count) * (total_frames - frame_count) if frame_count > 0 else 0
+                    print(f"[PROGRESS] {frame_count}/{total_frames} ({progress:.1f}%) - {elapsed:.1f}s - FPS: {current_fps:.1f} - ETA: {eta:.1f}s")
+                
+                # Xoay frame theo cài đặt camera_rotation (0°, 90°, 180°, 270°)
                 if is_camera and self.camera_rotation > 0:
-                    if self.camera_rotation == 1:  # Lật dọc
-                        frame_raw = cv2.flip(frame_raw, 0)
-                    elif self.camera_rotation == 2:  # Lật ngang
-                        frame_raw = cv2.flip(frame_raw, 1)
-                    elif self.camera_rotation == 3:  # Xoay 180°
-                        frame_raw = cv2.flip(frame_raw, -1)
+                    if self.camera_rotation == 1:  # Xoay 90° sang phải
+                        frame_raw = cv2.rotate(frame_raw, cv2.ROTATE_90_CLOCKWISE)
+                    elif self.camera_rotation == 2:  # Xoay 180°
+                        frame_raw = cv2.rotate(frame_raw, cv2.ROTATE_180)
+                    elif self.camera_rotation == 3:  # Xoay 270° (90° sang trái)
+                        frame_raw = cv2.rotate(frame_raw, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                
+                # Lật trái/phải nếu được bật
+                if is_camera and self.camera_flip:
+                    frame_raw = cv2.flip(frame_raw, 1)
                 
                 frame = cv2.resize(frame_raw, (w, h))
                 gray = preprocess_gray(frame)
@@ -151,7 +219,7 @@ class VideoProcessThread(QThread):
                 if frame_idx % config.DETECT_EVERY == 0:
                     dets, _, _, _ = find_detections(
                         frame, gray, prev_gray, prev2_gray, 
-                        DET_LEFT_X, DET_RIGHT_X, bg_state
+                        DET_TOP_Y, DET_BOTTOM_Y, bg_state
                     )
                 
                 # Build motion boxes
@@ -197,7 +265,7 @@ class VideoProcessThread(QThread):
                     
                     # FAST-LOST handling
                     counted_fast_lost, recent_exits = handle_fast_lost_tracks(
-                        tracks, EXIT_X, frame_idx, recent_exits, vid_basename
+                        tracks, EXIT_Y, frame_idx, recent_exits, vid_basename
                     )
                     total_count += len(counted_fast_lost)
                     
@@ -208,9 +276,9 @@ class VideoProcessThread(QThread):
                         det = dets[j]
                         bx, by, bw_box, bh_box = det['bbox']
                         cx, cy = det['centroid']
-                        right_edge_det = bx + bw_box
+                        bottom_edge_det = by + bh_box
                         
-                        if right_edge_det >= (EXIT_X - config.EXIT_MARGIN):
+                        if bottom_edge_det >= (EXIT_Y - config.EXIT_MARGIN):
                             continue
                         
                         skip_due_recent_exit = False
@@ -234,9 +302,9 @@ class VideoProcessThread(QThread):
                         for det in dets:
                             bx, by, bw_box, bh_box = det['bbox']
                             cx, cy = det['centroid']
-                            right_edge_det = bx + bw_box
+                            bottom_edge_det = by + bh_box
                             
-                            if right_edge_det >= (EXIT_X - config.EXIT_MARGIN):
+                            if bottom_edge_det >= (EXIT_Y - config.EXIT_MARGIN):
                                 continue
                             
                             skip_due_recent_exit = False
@@ -254,11 +322,11 @@ class VideoProcessThread(QThread):
                             tracks[next_id] = create_new_track(next_id, det)
                             next_id += 1
                 
-                # CHECK RIGHT-EDGE ENTRY
-                counted_right_edge, recent_exits = handle_right_edge_exit(
-                    tracks, EXIT_X, config.EXIT_MARGIN, frame_idx, recent_exits, vid_basename
+                # CHECK BOTTOM-EDGE ENTRY
+                counted_bottom_edge, recent_exits = handle_bottom_edge_exit(
+                    tracks, EXIT_Y, config.EXIT_MARGIN, frame_idx, recent_exits, vid_basename
                 )
-                total_count += len(counted_right_edge)
+                total_count += len(counted_bottom_edge)
                 
                 # Remove stale tracks
                 remove_stale_tracks(tracks)
@@ -271,20 +339,37 @@ class VideoProcessThread(QThread):
                 
                 # Visualization
                 vis = frame.copy()
-                vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count)
+                vis = draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count)
+                
+                # Lưu frame vào output nếu cần
+                if out_writer is not None:
+                    out_writer.write(vis)
                 
                 # Emit frame để hiển thị
-                self.frame_ready.emit(vis, total_count)
+                self.frame_ready.emit(vis, total_count, 0.0)
+                
+                # ✅ DELAY THÔNG MINH - Chỉ cho file video, không cho camera
+                if not is_camera:
+                    processing_time = time.time() - frame_start_time
+                    sleep_time = frame_delay - processing_time
+                    
+                    if sleep_time > 0:
+                        # Còn thời gian → sleep phần còn lại
+                        time.sleep(sleep_time)
+                    elif abs(sleep_time) > 0.01:  # Chậm hơn 10ms
+                        # Cảnh báo mỗi 5 giây (không spam console)
+                        if frame_count % int(fps * 5) == 0:
+                            print(f"[WARN] Xử lý chậm hơn FPS gốc: {abs(sleep_time)*1000:.0f}ms/frame")
                 
                 # Shift gray buffers
                 prev2_gray = prev_gray
                 prev_gray = gray
-                
-                # ✅ BỎ DELAY để xử lý nhanh hơn (như open_cv.py)
-                # self.msleep(30)  # Đã tắt - gây chậm 30ms/frame
             
             # Done
             cap.release()
+            if out_writer is not None:
+                out_writer.release()
+                print(f"[INFO] Đã lưu video output: {self.output_path}")
             self.finished.emit(total_count)
             
         except Exception as e:
@@ -305,7 +390,16 @@ class FishCountingApp(QMainWindow):
         self.camera_index = 0
         self.video_thread = None
         self.rotate_camera = False  # Xoay camera 90 độ sang phải
-        self.camera_rotation = 0  # 0: không xoay, 1: lật dọc, 2: lật ngang, 3: xoay 180°
+        self.camera_rotation = 0  # 0: 0°, 1: 90°, 2: 180°, 3: 270°
+        self.camera_flip = False  # Lật trái/phải (horizontal flip)
+        self.save_output = False  # Có lưu output không
+        self.output_path = None  # Đường dẫn file output
+        
+        # Preview camera
+        self.preview_timer = QTimer()
+        self.preview_timer.timeout.connect(self.update_preview)
+        self.preview_cap = None
+        
         self.init_ui()
         
     def init_ui(self):
@@ -522,13 +616,89 @@ class FishCountingApp(QMainWindow):
         fish_size_group.setLayout(fish_size_layout)
         control_layout.addWidget(fish_size_group)
         
+        # Save output group (chỉ hiện khi chọn file video)
+        self.save_output_group = QGroupBox("💾 Lưu Video Output")
+        self.save_output_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        self.save_output_group.setVisible(False)  # Ẩn mặc định
+        save_output_layout = QVBoxLayout()
+        
+        # Checkbox lưu output
+        from PyQt6.QtWidgets import QCheckBox
+        self.save_output_checkbox = QCheckBox("Lưu video đã xử lý")
+        self.save_output_checkbox.setFont(QFont("Arial", 10))
+        self.save_output_checkbox.setStyleSheet("""
+            QCheckBox {
+                color: #2c3e50;
+                padding: 5px;
+            }
+            QCheckBox::indicator {
+                width: 20px;
+                height: 20px;
+            }
+            QCheckBox::indicator:unchecked {
+                border: 2px solid #bdc3c7;
+                background-color: white;
+                border-radius: 3px;
+            }
+            QCheckBox::indicator:checked {
+                border: 2px solid #27ae60;
+                background-color: #27ae60;
+                border-radius: 3px;
+            }
+        """)
+        self.save_output_checkbox.stateChanged.connect(self.toggle_save_output)
+        save_output_layout.addWidget(self.save_output_checkbox)
+        
+        # Nút chọn đường dẫn lưu
+        self.select_output_btn = QPushButton("📂 Chọn Nơi Lưu")
+        self.select_output_btn.setFont(QFont("Arial", 9))
+        self.select_output_btn.setMinimumHeight(35)
+        self.select_output_btn.setEnabled(False)
+        self.select_output_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #3498db;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 8px;
+            }
+            QPushButton:hover:enabled {
+                background-color: #2980b9;
+            }
+            QPushButton:pressed:enabled {
+                background-color: #21618c;
+            }
+            QPushButton:disabled {
+                background-color: #95a5a6;
+            }
+        """)
+        self.select_output_btn.clicked.connect(self.select_output_path)
+        save_output_layout.addWidget(self.select_output_btn)
+        
+        # Label hiển thị đường dẫn
+        self.output_path_label = QLabel("Chưa chọn")
+        self.output_path_label.setWordWrap(True)
+        self.output_path_label.setFont(QFont("Arial", 8))
+        self.output_path_label.setStyleSheet("""
+            QLabel {
+                color: #7f8c8d;
+                padding: 8px;
+                background-color: #ecf0f1;
+                border-radius: 5px;
+            }
+        """)
+        save_output_layout.addWidget(self.output_path_label)
+        
+        self.save_output_group.setLayout(save_output_layout)
+        control_layout.addWidget(self.save_output_group)
+        
         # Camera rotation selection (chỉ hiển khi dùng camera)
         self.rotation_group = QGroupBox("🔄 Xoay Camera")
         self.rotation_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
         self.rotation_group.setVisible(False)  # Ẩn mặc định
         rotation_layout = QVBoxLayout()
         
-        self.rotation_btn = QPushButton("❌ Không xoay")
+        self.rotation_btn = QPushButton("↻ Xoay: 0°")
         self.rotation_btn.setFont(QFont("Arial", 10))
         self.rotation_btn.setMinimumHeight(45)
         self.rotation_btn.setStyleSheet("""
@@ -549,7 +719,29 @@ class FishCountingApp(QMainWindow):
         self.rotation_btn.clicked.connect(self.toggle_rotation)
         rotation_layout.addWidget(self.rotation_btn)
         
-        rotation_info = QLabel("Click để thay đổi hướng camera")
+        # Nút lật trái/phải
+        self.flip_btn = QPushButton("⬌ Lật T/P: TẮT")
+        self.flip_btn.setFont(QFont("Arial", 10))
+        self.flip_btn.setMinimumHeight(45)
+        self.flip_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #8e44ad;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 10px;
+            }
+            QPushButton:hover {
+                background-color: #7d3c98;
+            }
+            QPushButton:pressed {
+                background-color: #6c3483;
+            }
+        """)
+        self.flip_btn.clicked.connect(self.toggle_flip)
+        rotation_layout.addWidget(self.flip_btn)
+        
+        rotation_info = QLabel("↻ Xoay 90° mỗi lần\n↔ Lật trái/phải")
         rotation_info.setWordWrap(True)
         rotation_info.setFont(QFont("Arial", 8))
         rotation_info.setStyleSheet("color: #7f8c8d; padding: 5px;")
@@ -640,12 +832,65 @@ class FishCountingApp(QMainWindow):
         main_layout.addWidget(control_panel, 1)     # 1/4
     
     def toggle_rotation(self):
-        """Đổi trạng thái xoay camera"""
+        """Xoay camera 90 độ mỗi lần"""
         self.camera_rotation = (self.camera_rotation + 1) % 4
-        rotation_icons = ["❌", "↕️", "↔️", "🔄"]
-        rotation_names = ["Không xoay", "Lật dọc", "Lật ngang", "Xoay 180°"]
-        self.rotation_btn.setText(f"{rotation_icons[self.camera_rotation]} {rotation_names[self.camera_rotation]}")
+        rotation_icons = ["0°", "↻90°", "180°", "↺90°"]
+        rotation_names = ["0°", "90° phải", "180°", "270° (90° trái)"]
+        self.rotation_btn.setText(f"↻ Xoay: {rotation_icons[self.camera_rotation]}")
         print(f"[INFO] Xoay camera: {rotation_names[self.camera_rotation]}")
+        # Preview sẽ tự động cập nhật ở frame tiếp theo
+    
+    def toggle_flip(self):
+        """Lật trái/phải camera"""
+        self.camera_flip = not self.camera_flip
+        flip_icon = "↔️" if self.camera_flip else "⬌"
+        flip_text = "BẬT" if self.camera_flip else "TẮT"
+        self.flip_btn.setText(f"{flip_icon} Lật T/P: {flip_text}")
+        print(f"[INFO] Lật trái/phải: {flip_text}")
+        # Preview sẽ tự động cập nhật ở frame tiếp theo
+    
+    def toggle_save_output(self, state):
+        """Bật/tắt lưu output"""
+        from PyQt6.QtCore import Qt
+        self.save_output = (state == Qt.CheckState.Checked.value)
+        self.select_output_btn.setEnabled(self.save_output)
+        if self.save_output and self.output_path is None:
+            # Tự động đề xuất tên file output
+            if self.video_path and not self.is_using_camera:
+                base_name = os.path.splitext(os.path.basename(self.video_path))[0]
+                suggested_name = f"{base_name}_output.mp4"
+                output_dir = os.path.dirname(self.video_path)
+                self.output_path = os.path.join(output_dir, suggested_name)
+                self.output_path_label.setText(f"📁 {os.path.basename(self.output_path)}")
+                print(f"[INFO] Đề xuất đường dẫn output: {self.output_path}")
+        print(f"[INFO] Lưu output: {'BẬT' if self.save_output else 'TẮT'}")
+    
+    def select_output_path(self):
+        """Chọn đường dẫn lưu output"""
+        # Đề xuất tên mặc định
+        default_name = "output.mp4"
+        if self.video_path and not self.is_using_camera:
+            base_name = os.path.splitext(os.path.basename(self.video_path))[0]
+            default_name = f"{base_name}_output.mp4"
+            default_dir = os.path.dirname(self.video_path)
+            default_path = os.path.join(default_dir, default_name)
+        else:
+            default_path = default_name
+        
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Chọn Nơi Lưu Video Output",
+            default_path,
+            "Video Files (*.mp4 *.avi);;All Files (*)"
+        )
+        
+        if file_path:
+            # Đảm bảo có extension
+            if not file_path.lower().endswith(('.mp4', '.avi')):
+                file_path += '.mp4'
+            self.output_path = file_path
+            self.output_path_label.setText(f"📁 {os.path.basename(file_path)}")
+            print(f"[INFO] Đường dẫn output: {file_path}")
         
     def select_video(self):
         """Chọn file video"""
@@ -661,6 +906,7 @@ class FishCountingApp(QMainWindow):
             self.is_using_camera = False
             self.rotate_camera = False  # Tắt xoay cho video file
             self.rotation_group.setVisible(False)  # Ẩn nút xoay cho video file
+            self.save_output_group.setVisible(True)  # Hiện nhóm lưu output
             self.start_btn.setEnabled(True)
             self.source_label.setText(f"📁 {os.path.basename(file_path)}")
             self.video_label.setText(f"Video đã chọn:\n{os.path.basename(file_path)}\n\nNhấn 'Bắt Đầu Đếm'")
@@ -718,16 +964,84 @@ class FishCountingApp(QMainWindow):
         self.is_using_camera = True
         self.rotate_camera = True  # Bật xoay frame 90° cho camera ngoài
         self.rotation_group.setVisible(True)  # Hiện nút xoay cho camera
+        self.save_output_group.setVisible(False)  # Ẩn nhóm lưu output cho camera
         self.start_btn.setEnabled(True)
         # Hiển thị đúng số camera
         self.source_label.setText(f"📷 Camera {self.camera_index}")
-        self.video_label.setText(f"Camera đã chọn:\nCamera {self.camera_index}\n\nNhấn 'Bắt Đầu Đếm'")
+        
+        # BẬT PREVIEW CAMERA NGAY LẬP TỨC
+        self.start_camera_preview()
+        print(f"[INFO] Đã bật preview Camera {self.camera_index}")
+    
+    def start_camera_preview(self):
+        """Bắt đầu preview camera"""
+        # Dừng preview cũ nếu có
+        self.stop_camera_preview()
+        
+        # Mở camera
+        self.preview_cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
+        if not self.preview_cap.isOpened():
+            self.preview_cap = cv2.VideoCapture(self.camera_index)
+        
+        if self.preview_cap.isOpened():
+            # Bật đầu timer (30 FPS = 33ms)
+            self.preview_timer.start(33)
+            print("[INFO] Preview camera đã bật đầu")
+        else:
+            QMessageBox.warning(self, "Lỗi", "Không thể mở camera để preview")
+    
+    def stop_camera_preview(self):
+        """Dừng preview camera"""
+        self.preview_timer.stop()
+        if self.preview_cap is not None:
+            self.preview_cap.release()
+            self.preview_cap = None
+            print("[INFO] Preview camera đã dừng")
+    
+    def update_preview(self):
+        """Cập nhật preview camera"""
+        if self.preview_cap is None or not self.preview_cap.isOpened():
+            return
+        
+        ret, frame = self.preview_cap.read()
+        if not ret:
+            return
+        
+        # Áp dụng xoay theo góc 90°
+        if self.camera_rotation == 1:  # 90° phải
+            frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+        elif self.camera_rotation == 2:  # 180°
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
+        elif self.camera_rotation == 3:  # 270° (90° trái)
+            frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        
+        # Áp dụng flip nếu bật
+        if self.camera_flip:
+            frame = cv2.flip(frame, 1)
+        
+        # Convert và hiển thị
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        h, w, ch = rgb_frame.shape
+        bytes_per_line = ch * w
+        qt_image = QImage(rgb_frame.data, w, h, bytes_per_line, QImage.Format.Format_RGB888)
+        pixmap = QPixmap.fromImage(qt_image)
+        
+        # Scale để fit
+        scaled_pixmap = pixmap.scaled(
+            self.video_label.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation
+        )
+        self.video_label.setPixmap(scaled_pixmap)
     
     def start_counting(self):
         """Bắt đầu đếm cá"""
         if self.video_path is None:
             QMessageBox.warning(self, "Cảnh báo", "Vui lòng chọn nguồn video trước!")
             return
+        
+        # Dừng preview nếu đang chạy
+        self.stop_camera_preview()
         
         # Reset count
         self.count_label.setText("0")
@@ -743,7 +1057,15 @@ class FishCountingApp(QMainWindow):
         fish_size = self.fish_size_combo.currentData()
         
         # Create and start thread
-        self.video_thread = VideoProcessThread(self.video_path, fish_size, self.rotate_camera, self.camera_rotation)
+        self.video_thread = VideoProcessThread(
+            self.video_path, 
+            fish_size, 
+            self.rotate_camera, 
+            self.camera_rotation, 
+            self.camera_flip,
+            self.save_output,
+            self.output_path
+        )
         self.video_thread.frame_ready.connect(self.update_frame)
         self.video_thread.finished.connect(self.video_finished)
         self.video_thread.error.connect(self.video_error)
@@ -767,12 +1089,16 @@ class FishCountingApp(QMainWindow):
         # Reset count label
         self.count_label.setText("0")
         
-        # Reset video label về placeholder
-        self.video_label.setText("Đã dừng đếm\n\nChọn nguồn mới để tiếp tục")
-        
-        print("[INFO] Đã dừng xử lý video - UI đã reset")
+        # Bật lại preview nếu đang dùng camera
+        if self.is_using_camera:
+            self.start_camera_preview()
+            print("[INFO] Đã dừng xử lý video và bật lại preview")
+        else:
+            # Reset video label về placeholder cho video file
+            self.video_label.setText("Đã dừng đếm\n\nChọn nguồn mới để tiếp tục")
+            print("[INFO] Đã dừng xử lý video - UI đã reset")
     
-    def update_frame(self, frame, total_count):
+    def update_frame(self, frame, total_count, fps=0.0):
         """Update frame lên video label"""
         # Convert OpenCV BGR to RGB
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -883,6 +1209,9 @@ class FishCountingApp(QMainWindow):
         if self.video_thread and self.video_thread.isRunning():
             self.video_thread.stop()
             self.video_thread.wait()
+        
+        # Stop preview if running
+        self.stop_camera_preview()
         
         self.close()
 

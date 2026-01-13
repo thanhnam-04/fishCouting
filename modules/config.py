@@ -17,7 +17,7 @@ VERBOSE = True
 CAMERA_FLIP = 0  # Đổi thành 1 hoặc -1 nếu cần
 
 # ---------------- DETECTION CONFIG ----------------
-COLOR_THRESH = 60
+COLOR_THRESH = 85
 MIN_AREA = 100
 MAX_AREA = 50000000
 DETECT_EVERY = 1
@@ -37,9 +37,9 @@ MIN_TRACK_AGE = 2
 
 # ---------------- EXIT/COUNTING CONFIG ----------------
 EXIT_MARGIN = 50
-RIGHT_EXIT_RATIO = 0.9
-LEFT_DET_RATIO = 0.05
-RIGHTWARD_MIN_TRAVEL = 3
+BOTTOM_EXIT_RATIO = 0.85  # Vạch đếm ở 85% chiều cao (gần đáy)
+TOP_DET_RATIO = 0.05      # Vùng phát hiện từ 5% từ trên
+DOWNWARD_MIN_TRAVEL = 3   # Cá phải di chuyển xuống ít nhất 3 pixel
 RECENT_EXIT_TTL = 15
 RECENT_EXIT_DIST = 20
 
@@ -60,6 +60,7 @@ FISH_PRESETS = {
         'RECENT_EXIT_DIST': 20,
         'COLOR_THRESH': 160,
         'MOTION_THRESH': 12,
+        'DOWNWARD_MIN_TRAVEL': 3,
     },
     'large': {
         'MIN_AREA': 2000,
@@ -69,6 +70,7 @@ FISH_PRESETS = {
         'RECENT_EXIT_DIST': 40,
         'COLOR_THRESH': 85,
         'MOTION_THRESH': 15,
+        'DOWNWARD_MIN_TRAVEL': 3,
     }
 }
 

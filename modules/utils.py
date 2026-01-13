@@ -163,54 +163,83 @@ def create_info_panel(width, height, vid_name="Camera", fps=0, frame_count=0):
     return panel
 
 
-def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
+def draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count):
     """
-    Vẽ visualization lên frame - CHỈ HIỂN THỊ KHUNG DETECT CÁ
+    Vẽ visualization lên frame - HIỂN THỊ KHUNG DETECT CÁ VÀ VẠCH ĐẾM
     Args:
         vis: frame để vẽ
         tracks: dict của tracks
         dets: list của detections
-        DET_LEFT_X: vị trí vạch left detection
-        EXIT_X: vị trí vạch exit
+        DET_TOP_Y: vị trí vạch top detection
+        EXIT_Y: vị trí vạch exit (vạch đếm - nằm ngang)
+        w: chiều rộng frame
         h: chiều cao frame
         total_count: số lượng đã đếm
     """
-    # ❌ ĐÃ BỎ: Không vẽ detection lines nữa
-    # cv2.line(vis, (DET_LEFT_X, 0), (DET_LEFT_X, h), (0, 255, 255), 2)
-    # cv2.line(vis, (EXIT_X, 0), (EXIT_X, h), (0, 0, 255), 2)
+    # ✅ VẼ VẠCH ĐẾM (EXIT LINE) - Vạch NGANG màu đỏ rõ ràng
+    # Vẽ vạch đứt nét để dễ nhìn
+    dash_length = 20
+    gap_length = 10
+    x = 0
+    while x < w:
+        cv2.line(vis, (x, EXIT_Y), (min(x + dash_length, w), EXIT_Y), (0, 0, 255), 3)
+        x += dash_length + gap_length
     
-    # ❌ ĐÃ BỎ: Không vẽ label cho các lines
-    # cv2.putText(vis, "DETECT", (DET_LEFT_X + 5, 30), ...)
-    # cv2.putText(vis, "EXIT", (EXIT_X + 5, 30), ...)
+
+
     
-    # ✅ Vẽ detections (khung mỏng, gọn gàng, đẹp mắt)
+    # ✅ Vẽ detections (khung mỏng màu vàng nhạt)
     for det in dets:
         bx, by, bw, bh = det['bbox']
         
-        # Vẽ khung mỏng màu xanh lá sáng
-        cv2.rectangle(vis, (bx, by), (bx + bw, by + bh), (50, 255, 50), 2)
+        # Vẽ khung mỏng màu vàng
+        cv2.rectangle(vis, (bx, by), (bx + bw, by + bh), (0, 255, 255), 2)
         
         # Vẽ centroid nhỏ gọn
         cx, cy = det['centroid']
-        cv2.circle(vis, (int(cx), int(cy)), 3, (50, 255, 50), -1)
+        cv2.circle(vis, (int(cx), int(cy)), 3, (0, 255, 255), -1)
     
-    # ✅ Vẽ tracks (khung mỏng, gọn gàng, đẹp mắt)
+    # ✅ Vẽ tracks với MÀU KHÁC NHAU cho đã đếm / chưa đếm
     for tid, t in tracks.items():
         bx, by, bw, bh = t['bbox']
         bx, by = int(bx), int(by)
         bw, bh = int(bw), int(bh)
-        
-        # Vẽ khung mỏng màu xanh lá sáng
-        cv2.rectangle(vis, (bx, by), (bx + bw, by + bh), (50, 255, 50), 2)
-        
-        # Vẽ centroid nhỏ gọn
         cx = int(bx + bw / 2)
         cy = int(by + bh / 2)
-        cv2.circle(vis, (cx, cy), 3, (50, 255, 50), -1)
-    
-    # ❌ ĐÃ BỎ: Không vẽ số đếm ở góc trên bên trái nữa
-    # cv2.rectangle(vis, (5, 5), (120, 50), (0, 0, 0), -1)
-    # cv2.rectangle(vis, (5, 5), (120, 50), (0, 255, 0), 2)
-    # cv2.putText(vis, f"Count: {total_count}", ...)
+        
+        # Kiểm tra xem cá đã qua vạch đếm chưa (đã được đếm)
+        # Cá được coi là "đã đếm" nếu centroid vượt qua EXIT_Y (đi xuống)
+        is_counted = cy >= EXIT_Y
+        
+        # Chọn màu: XANH LÁ nếu đã đếm, XANH DƯƠNG nếu chưa đếm
+        if is_counted:
+            color = (0, 255, 0)  # Xanh lá - Đã đếm
+            label_text = f"ID:{tid} DA DEM"
+            label_color = (0, 255, 0)
+        else:
+            color = (255, 100, 0)  # Xanh dương - Đang theo dõi
+            label_text = f"ID:{tid}"
+            label_color = (255, 200, 0)
+        
+        # Vẽ khung
+        cv2.rectangle(vis, (bx, by), (bx + bw, by + bh), color, 2)
+        
+        # Vẽ centroid
+        cv2.circle(vis, (cx, cy), 4, color, -1)
+        
+        # Vẽ ID và trạng thái phía trên bbox
+        text_size = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 2)[0]
+        text_bg_x1 = bx
+        text_bg_y1 = by - 25
+        text_bg_x2 = bx + text_size[0] + 10
+        text_bg_y2 = by - 5
+        
+        # Nền cho text
+        cv2.rectangle(vis, (text_bg_x1, text_bg_y1), (text_bg_x2, text_bg_y2), (0, 0, 0), -1)
+        cv2.rectangle(vis, (text_bg_x1, text_bg_y1), (text_bg_x2, text_bg_y2), label_color, 1)
+        
+        # Text ID
+        cv2.putText(vis, label_text, (bx + 5, by - 10), 
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, label_color, 2)
     
     return vis

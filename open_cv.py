@@ -15,7 +15,7 @@ VERBOSE = True              # In log chi tiết ra console (True/False)
 
 # DETECTION CONFIG
 COLOR_THRESH = 80           # Ngưỡng độ tối (V channel trong HSV). Tăng = nhạy hơn với vùng tối
-MIN_AREA = 500              # Diện tích tối thiểu (px²) để coi là cá. Giảm = phát hiện cá nhỏ hơn
+MIN_AREA = 100            # Diện tích tối thiểu (px²) để coi là cá. Giảm = phát hiện cá nhỏ hơn
 MAX_AREA = 50000000         # Diện tích tối đa (px²) để loại bỏ vùng quá lớn
 DETECT_EVERY = 1            # Chạy detection mỗi N frames (1=mọi frame, 3=mỗi 3 frames). Tăng = nhanh hơn
 

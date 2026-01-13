@@ -10,7 +10,7 @@ from math import sqrt
 
 from modules.config import (
     SCALE, SHOW_VIS, SAVE_OUTPUT, OUTPUT_PATH, VERBOSE,
-    DETECT_EVERY, LEFT_DET_RATIO, RIGHT_EXIT_RATIO,
+    DETECT_EVERY, TOP_DET_RATIO, BOTTOM_EXIT_RATIO,
     EXIT_MARGIN, RECENT_EXIT_TTL, RECENT_EXIT_DIST,
     RECENT_MOTION_FRAMES, MIN_TRACK_AGE, CAMERA_FLIP
 )
@@ -20,7 +20,7 @@ from modules.detection import (
 from modules.tracking import (
     create_new_track, match_detections_to_tracks,
     update_matched_tracks, update_unmatched_tracks,
-    handle_fast_lost_tracks, handle_right_edge_exit,
+    handle_fast_lost_tracks, handle_bottom_edge_exit,
     remove_stale_tracks, purge_old_recent_exits,
     update_track_state
 )
@@ -119,9 +119,9 @@ def process_video(vid_path):
     h0, w0 = f0.shape[:2]
     w = int(w0 * SCALE)
     h = int(h0 * SCALE)
-    DET_LEFT_X = int(w * LEFT_DET_RATIO)
-    EXIT_X = int(w * RIGHT_EXIT_RATIO)
-    DET_RIGHT_X = EXIT_X
+    DET_TOP_Y = int(h * TOP_DET_RATIO)
+    EXIT_Y = int(h * BOTTOM_EXIT_RATIO)
+    DET_BOTTOM_Y = EXIT_Y
 
     last_combined_vis_bgr = np.zeros((h, w, 3), dtype=np.uint8)
 
@@ -187,7 +187,7 @@ def process_video(vid_path):
         
         if frame_idx % DETECT_EVERY == 0:
             dets, combined_vis, combined_motion_vis, flow_mask_vis = find_detections(
-                frame, gray, prev_gray, prev2_gray, DET_LEFT_X, DET_RIGHT_X, bg_state
+                frame, gray, prev_gray, prev2_gray, DET_TOP_Y, DET_BOTTOM_Y, bg_state
             )
             
             # Cập nhật ảnh mask BGR nếu detection đã chạy
@@ -232,7 +232,7 @@ def process_video(vid_path):
 
             # FAST-LOST handling
             counted_fast_lost, recent_exits = handle_fast_lost_tracks(
-                tracks, EXIT_X, frame_idx, recent_exits, vid_basename
+                tracks, EXIT_Y, frame_idx, recent_exits, vid_basename
             )
             total_count += len(counted_fast_lost)
             if len(counted_fast_lost) > 0 and VERBOSE:
@@ -245,11 +245,11 @@ def process_video(vid_path):
                 det = dets[j]
                 bx, by, bw_box, bh_box = det['bbox']
                 cx, cy = det['centroid']
-                right_edge_det = bx + bw_box
+                bottom_edge_det = by + bh_box
                 
-                if right_edge_det >= (EXIT_X - EXIT_MARGIN):
+                if bottom_edge_det >= (EXIT_Y - EXIT_MARGIN):
                     if VERBOSE:
-                        print(f"[SKIP_CREATE] det at/right of EXIT_X, skip creation cx={cx} right_edge={right_edge_det:.1f}")
+                        print(f"[SKIP_CREATE] det at/below EXIT_Y, skip creation cy={cy} bottom_edge={bottom_edge_det:.1f}")
                     continue
                 
                 skip_due_recent_exit = False
@@ -277,11 +277,11 @@ def process_video(vid_path):
                 for det in dets:
                     bx, by, bw_box, bh_box = det['bbox']
                     cx, cy = det['centroid']
-                    right_edge_det = bx + bw_box
+                    bottom_edge_det = by + bh_box
                     
-                    if right_edge_det >= (EXIT_X - EXIT_MARGIN):
+                    if bottom_edge_det >= (EXIT_Y - EXIT_MARGIN):
                         if VERBOSE:
-                            print(f"[SKIP_CREATE_TOPLEVEL] det at/right of EXIT_X, skip creation cx={cx} right_edge={right_edge_det:.1f}")
+                            print(f"[SKIP_CREATE_TOPLEVEL] det at/below EXIT_Y, skip creation cy={cy} bottom_edge={bottom_edge_det:.1f}")
                         continue
                     
                     skip_due_recent_exit = False
@@ -304,10 +304,10 @@ def process_video(vid_path):
                     next_id += 1
 
         # CHECK RIGHT-EDGE ENTRY -> IMMEDIATE DELETE & COUNT
-        counted_right_edge, recent_exits = handle_right_edge_exit(
-            tracks, EXIT_X, EXIT_MARGIN, frame_idx, recent_exits, vid_basename
+        counted_bottom_edge, recent_exits = handle_bottom_edge_exit(
+            tracks, EXIT_Y, EXIT_MARGIN, frame_idx, recent_exits, vid_basename
         )
-        total_count += len(counted_right_edge)
+        total_count += len(counted_bottom_edge)
 
         # Remove stale tracks
         remove_stale_tracks(tracks)
@@ -321,7 +321,7 @@ def process_video(vid_path):
         # Visualization
         if SHOW_VIS:
             vis = frame.copy()
-            vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count)
+            vis = draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count)
             
             # Tạo layout 3 cột: Info panel (trái) | Video (giữa) | Control panel (phải)
             info_panel_width = 150
