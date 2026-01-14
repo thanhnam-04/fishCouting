@@ -107,9 +107,9 @@ except Exception:
         return greedy_assign(cost)
 
 
-def crosses_exit(prev_y, pred_y, exit_y):
-    """Kiểm tra xem track có cross qua exit line không (theo hướng xuống)"""
-    return (prev_y < exit_y) and (pred_y >= exit_y)
+def crosses_exit(prev_x, pred_x, exit_x):
+    """Kiểm tra xem track có cross qua exit line không"""
+    return (prev_x < exit_x) and (pred_x >= exit_x)
 
 
 def create_new_track(next_id, det):
@@ -212,7 +212,7 @@ def update_unmatched_tracks(tracks, track_ids, unmatched_t):
             tracks[tid]['missed'] += 1
 
 
-def handle_fast_lost_tracks(tracks, EXIT_Y, frame_idx, recent_exits, vid_basename):
+def handle_fast_lost_tracks(tracks, EXIT_X, frame_idx, recent_exits, vid_basename):
     """
     Xử lý fast-lost tracks (tracks bị lost nhanh gần exit)
     Returns: (to_count, recent_exits_updated)
@@ -227,14 +227,13 @@ def handle_fast_lost_tracks(tracks, EXIT_Y, frame_idx, recent_exits, vid_basenam
         pred_cy = float(st[1])
         vx = float(st[2])
         vy = float(st[3])
-        bh_box = t['bbox'][3] if 'bbox' in t and t.get('bbox') is not None else 20
-        bottom_edge_pred = pred_cy + bh_box / 2.0
+        bw_box = t['bbox'][2] if 'bbox' in t and t.get('bbox') is not None else 20
+        right_edge_pred = pred_cx + bw_box / 2.0
         
-        # Kiểm tra: missed, age, v_y (di chuyển xuống), và gần bottom edge
         if (missed >= FAST_LOST_MISSED and 
             age >= MIN_TRACK_AGE and 
-            vy >= TRACK_SPEED_THRESHOLD and 
-            bottom_edge_pred >= (EXIT_Y - FAST_LOST_RIGHT_MARGIN)):
+            vx >= TRACK_SPEED_THRESHOLD and 
+            right_edge_pred >= (EXIT_X - FAST_LOST_RIGHT_MARGIN)):
             
             cx_hist = t['centroid'][0] if t.get('centroid') is not None else pred_cx
             cy_hist = t['centroid'][1] if t.get('centroid') is not None else pred_cy
@@ -266,13 +265,13 @@ def handle_fast_lost_tracks(tracks, EXIT_Y, frame_idx, recent_exits, vid_basenam
         recent_exits.append({'cx': float(cx_hist), 'cy': float(cy_hist), 'frame': frame_idx})
         
         if VERBOSE:
-            print(f"[FAST_LOST_COUNT] vid={vid_basename} frame={frame_idx} id={tid} pred_cy={pred_cy:.1f}")
+            print(f"[FAST_LOST_COUNT] vid={vid_basename} frame={frame_idx} id={tid} pred_cx={pred_cx:.1f}")
         
         print({
             'frame': frame_idx,
             'id': tid,
-            'pred_cy': pred_cy,
-            'prev_cy': t.get('prev_cy', ''),
+            'pred_cx': pred_cx,
+            'prev_cx': t.get('prev_cx', ''),
             'bbox': str(t['bbox']),
             'reason': 'fast_lost'
         })
@@ -287,18 +286,18 @@ def handle_fast_lost_tracks(tracks, EXIT_Y, frame_idx, recent_exits, vid_basenam
     return counted_tracks, recent_exits
 
 
-def handle_bottom_edge_exit(tracks, EXIT_Y, EXIT_MARGIN, frame_idx, recent_exits, vid_basename):
+def handle_right_edge_exit(tracks, EXIT_X, EXIT_MARGIN, frame_idx, recent_exits, vid_basename):
     """
-    Xử lý tracks đã đến bottom edge (immediate count & delete)
+    Xử lý tracks đã đến right edge (immediate count & delete)
     Returns: (counted_tracks, recent_exits_updated)
     """
     counted_tracks = []
     
     for tid, t in list(tracks.items()):
         bx, by, bw_box, bh_box = t['bbox']
-        bottom_edge = float(by + bh_box)
+        right_edge = float(bx + bw_box)
         
-        if bottom_edge >= (EXIT_Y - EXIT_MARGIN) and t.get('age', 0) >= MIN_TRACK_AGE:
+        if right_edge >= (EXIT_X - EXIT_MARGIN) and t.get('age', 0) >= MIN_TRACK_AGE:
             cx_hist = t['centroid'][0] if t.get('centroid') is not None else (
                 t['history'][-1][0] if len(t['history']) > 0 else None
             )
@@ -313,22 +312,22 @@ def handle_bottom_edge_exit(tracks, EXIT_Y, EXIT_MARGIN, frame_idx, recent_exits
             recent_exits.append({'cx': float(cx_hist), 'cy': float(cy_hist), 'frame': frame_idx})
             
             st = t['kf'].state()
-            pred_cy = float(st[1])
-            prev_cy = t.get('prev_cy', None)
+            pred_cx = float(st[0])
+            prev_cx = t.get('prev_cx', None)
             
             print({
                 'frame': frame_idx,
                 'id': tid,
-                'pred_cy': pred_cy,
-                'prev_cy': prev_cy if prev_cy is not None else '',
+                'pred_cx': pred_cx,
+                'prev_cx': prev_cx if prev_cx is not None else '',
                 'bbox': str(t['bbox']),
-                'reason': 'bottom_edge'
+                'reason': 'right_edge'
             })
             
             counted_tracks.append(tid)
             
             if VERBOSE:
-                print(f"[EXIT_IMMEDIATE] vid={vid_basename} frame={frame_idx} id={tid} bottom_edge={bottom_edge:.1f} EXIT_Y={EXIT_Y}")
+                print(f"[EXIT_IMMEDIATE] vid={vid_basename} frame={frame_idx} id={tid} right_edge={right_edge:.1f} EXIT_X={EXIT_X}")
             
             if tid in tracks:
                 del tracks[tid]

@@ -163,30 +163,28 @@ def create_info_panel(width, height, vid_name="Camera", fps=0, frame_count=0):
     return panel
 
 
-def draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count):
+def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
     """
     Vẽ visualization lên frame - HIỂN THỊ KHUNG DETECT CÁ VÀ VẠCH ĐẾM
     Args:
         vis: frame để vẽ
         tracks: dict của tracks
         dets: list của detections
-        DET_TOP_Y: vị trí vạch top detection
-        EXIT_Y: vị trí vạch exit (vạch đếm - nằm ngang)
-        w: chiều rộng frame
+        DET_LEFT_X: vị trí vạch left detection
+        EXIT_X: vị trí vạch exit (vạch đếm)
         h: chiều cao frame
         total_count: số lượng đã đếm
     """
-    # ✅ VẼ VẠCH ĐẾM (EXIT LINE) - Vạch NGANG màu đỏ rõ ràng
+    # ✅ VẼ VẠCH ĐẾM (EXIT LINE) - Vạch màu đỏ rõ ràng
     # Vẽ vạch đứt nét để dễ nhìn
     dash_length = 20
     gap_length = 10
-    x = 0
-    while x < w:
-        cv2.line(vis, (x, EXIT_Y), (min(x + dash_length, w), EXIT_Y), (0, 0, 255), 3)
-        x += dash_length + gap_length
+    y = 0
+    while y < h:
+        cv2.line(vis, (EXIT_X, y), (EXIT_X, min(y + dash_length, h)), (0, 0, 255), 3)
+        y += dash_length + gap_length
     
-
-
+    
     
     # ✅ Vẽ detections (khung mỏng màu vàng nhạt)
     for det in dets:
@@ -208,8 +206,8 @@ def draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count):
         cy = int(by + bh / 2)
         
         # Kiểm tra xem cá đã qua vạch đếm chưa (đã được đếm)
-        # Cá được coi là "đã đếm" nếu centroid vượt qua EXIT_Y (đi xuống)
-        is_counted = cy >= EXIT_Y
+        # Cá được coi là "đã đếm" nếu centroid vượt qua EXIT_X
+        is_counted = cx >= EXIT_X
         
         # Chọn màu: XANH LÁ nếu đã đếm, XANH DƯƠNG nếu chưa đếm
         if is_counted:
@@ -241,5 +239,6 @@ def draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count):
         # Text ID
         cv2.putText(vis, label_text, (bx + 5, by - 10), 
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, label_color, 2)
+    
     
     return vis

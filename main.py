@@ -48,6 +48,7 @@ class VideoProcessThread(QThread):
         self.is_running = True
         self.save_output = save_output  # Có lưu output không
         self.output_path = output_path  # Đường dẫn file output
+        self.ui_update_counter = 0  # Đếm frame để cập nhật UI
         
     def run(self):
         """Chạy video processing"""
@@ -66,7 +67,7 @@ class VideoProcessThread(QThread):
             from modules.tracking import (
                 create_new_track, match_detections_to_tracks,
                 update_matched_tracks, update_unmatched_tracks,
-                handle_fast_lost_tracks, handle_bottom_edge_exit,
+                handle_fast_lost_tracks, handle_right_edge_exit,
                 remove_stale_tracks, purge_old_recent_exits,
                 update_track_state
             )
@@ -97,22 +98,6 @@ class VideoProcessThread(QThread):
                 self.error.emit(f"Không thể mở: {source_name}\n\nKiểm tra:\n• Quyền camera trong Windows Settings\n• Đóng app khác đang dùng camera")
                 return
             
-            # ✅ ĐỌC FPS TỪ VIDEO/CAMERA NGAY TỪ ĐẦU
-            if is_camera:
-                fps = cap.get(cv2.CAP_PROP_FPS)
-                if fps <= 0 or fps > 120:
-                    fps = 20  # Camera của bạn là 20 FPS
-                print(f"[INFO] Camera FPS: {fps:.1f}")
-            else:
-                fps = cap.get(cv2.CAP_PROP_FPS)
-                if fps <= 0 or fps > 120:
-                    fps = 30  # Fallback
-                print(f"[INFO] Video file FPS: {fps:.1f}")
-            
-            # ✅ TÍNH DELAY CHO MỖI FRAME (giây)
-            frame_delay = 1.0 / fps
-            print(f"[INFO] Target delay: {frame_delay*1000:.1f}ms/frame")
-            
             # Đọc frame đầu để init
             ret, f0 = cap.read()
             if not ret:
@@ -120,24 +105,12 @@ class VideoProcessThread(QThread):
                 cap.release()
                 return
             
-            # ✅ Áp dụng xoay/flip cho frame đầu tiên (để tính size đúng)
-            if is_camera and self.camera_rotation > 0:
-                if self.camera_rotation == 1:
-                    f0 = cv2.rotate(f0, cv2.ROTATE_90_CLOCKWISE)
-                elif self.camera_rotation == 2:
-                    f0 = cv2.rotate(f0, cv2.ROTATE_180)
-                elif self.camera_rotation == 3:
-                    f0 = cv2.rotate(f0, cv2.ROTATE_90_COUNTERCLOCKWISE)
-            
-            if is_camera and self.camera_flip:
-                f0 = cv2.flip(f0, 1)
-            
             h0, w0 = f0.shape[:2]
             w = int(w0 * config.SCALE)
             h = int(h0 * config.SCALE)
-            DET_TOP_Y = int(h * config.TOP_DET_RATIO)
-            EXIT_Y = int(h * config.BOTTOM_EXIT_RATIO)
-            DET_BOTTOM_Y = EXIT_Y
+            DET_LEFT_X = int(w * config.LEFT_DET_RATIO)
+            EXIT_X = int(w * config.RIGHT_EXIT_RATIO)
+            DET_RIGHT_X = EXIT_X
             
             # Reset states
             bg_state = {'bg': None}
@@ -160,42 +133,31 @@ class VideoProcessThread(QThread):
             out_writer = None
             if self.save_output and self.output_path and not is_camera:
                 fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-                # Sử dụng FPS đã đọc ở trên
-                out_writer = cv2.VideoWriter(self.output_path, fourcc, fps, (w, h))
+                fps = cap.get(cv2.CAP_PROP_FPS)
+                if fps == 0 or fps > 120:
+                    fps = 30  # Default FPS
                 print(f"[INFO] Lưu output vào: {self.output_path} (FPS: {fps})")
             
-            # ✅ THÊM: Tracking thời gian xử lý
-            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if not is_camera else 0
-            frame_count = 0
-            start_time = time.time()
+            # Đồng bộ FPS cho video file (không cho camera)
+            video_fps = 0
+            frame_delay = 0
+            if not is_camera:
+                video_fps = cap.get(cv2.CAP_PROP_FPS)
+                if video_fps > 0 and video_fps <= 120:
+                    frame_delay = 1.0 / video_fps  # Thời gian mỗi frame (giây)
+                    print(f"[INFO] Video FPS: {video_fps:.1f} - Frame delay: {frame_delay*1000:.1f}ms")
+                else:
+                    print(f"[INFO] Không đọc được FPS video, xử lý tốc độ tối đa")
             
-            if not is_camera and total_frames > 0:
-                duration = total_frames / fps
-                print(f"[INFO] Video: {total_frames} frames, {duration:.1f}s @ {fps:.1f} FPS")
+            last_frame_time = time.time()
             
             # Process từng frame
             while self.is_running:
-                # ✅ Đánh dấu thời điểm bắt đầu xử lý frame
-                frame_start_time = time.time()
-                
                 ret, frame_raw = cap.read()
                 if not ret:
-                    # ✅ Log thống kê khi kết thúc
-                    elapsed = time.time() - start_time
-                    actual_fps = frame_count / elapsed if elapsed > 0 else 0
-                    print(f"[INFO] Hoàn thành: {frame_count} frames trong {elapsed:.1f}s (Tốc độ thực: {actual_fps:.1f} FPS)")
                     break
                 
                 frame_idx += 1
-                frame_count += 1
-                
-                # ✅ Log tiến độ mỗi 1 giây (số frames = fps)
-                if not is_camera and frame_count % int(fps) == 0 and total_frames > 0:
-                    elapsed = time.time() - start_time
-                    progress = (frame_count / total_frames * 100)
-                    current_fps = frame_count / elapsed if elapsed > 0 else 0
-                    eta = (elapsed / frame_count) * (total_frames - frame_count) if frame_count > 0 else 0
-                    print(f"[PROGRESS] {frame_count}/{total_frames} ({progress:.1f}%) - {elapsed:.1f}s - FPS: {current_fps:.1f} - ETA: {eta:.1f}s")
                 
                 # Xoay frame theo cài đặt camera_rotation (0°, 90°, 180°, 270°)
                 if is_camera and self.camera_rotation > 0:
@@ -219,7 +181,7 @@ class VideoProcessThread(QThread):
                 if frame_idx % config.DETECT_EVERY == 0:
                     dets, _, _, _ = find_detections(
                         frame, gray, prev_gray, prev2_gray, 
-                        DET_TOP_Y, DET_BOTTOM_Y, bg_state
+                        DET_LEFT_X, DET_RIGHT_X, bg_state
                     )
                 
                 # Build motion boxes
@@ -265,7 +227,7 @@ class VideoProcessThread(QThread):
                     
                     # FAST-LOST handling
                     counted_fast_lost, recent_exits = handle_fast_lost_tracks(
-                        tracks, EXIT_Y, frame_idx, recent_exits, vid_basename
+                        tracks, EXIT_X, frame_idx, recent_exits, vid_basename
                     )
                     total_count += len(counted_fast_lost)
                     
@@ -276,9 +238,9 @@ class VideoProcessThread(QThread):
                         det = dets[j]
                         bx, by, bw_box, bh_box = det['bbox']
                         cx, cy = det['centroid']
-                        bottom_edge_det = by + bh_box
+                        right_edge_det = bx + bw_box
                         
-                        if bottom_edge_det >= (EXIT_Y - config.EXIT_MARGIN):
+                        if right_edge_det >= (EXIT_X - config.EXIT_MARGIN):
                             continue
                         
                         skip_due_recent_exit = False
@@ -302,9 +264,9 @@ class VideoProcessThread(QThread):
                         for det in dets:
                             bx, by, bw_box, bh_box = det['bbox']
                             cx, cy = det['centroid']
-                            bottom_edge_det = by + bh_box
+                            right_edge_det = bx + bw_box
                             
-                            if bottom_edge_det >= (EXIT_Y - config.EXIT_MARGIN):
+                            if right_edge_det >= (EXIT_X - config.EXIT_MARGIN):
                                 continue
                             
                             skip_due_recent_exit = False
@@ -322,11 +284,11 @@ class VideoProcessThread(QThread):
                             tracks[next_id] = create_new_track(next_id, det)
                             next_id += 1
                 
-                # CHECK BOTTOM-EDGE ENTRY
-                counted_bottom_edge, recent_exits = handle_bottom_edge_exit(
-                    tracks, EXIT_Y, config.EXIT_MARGIN, frame_idx, recent_exits, vid_basename
+                # CHECK RIGHT-EDGE ENTRY
+                counted_right_edge, recent_exits = handle_right_edge_exit(
+                    tracks, EXIT_X, config.EXIT_MARGIN, frame_idx, recent_exits, vid_basename
                 )
-                total_count += len(counted_bottom_edge)
+                total_count += len(counted_right_edge)
                 
                 # Remove stale tracks
                 remove_stale_tracks(tracks)
@@ -339,31 +301,33 @@ class VideoProcessThread(QThread):
                 
                 # Visualization
                 vis = frame.copy()
-                vis = draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count)
+                vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count)
                 
                 # Lưu frame vào output nếu cần
                 if out_writer is not None:
                     out_writer.write(vis)
                 
-                # Emit frame để hiển thị
-                self.frame_ready.emit(vis, total_count, 0.0)
-                
-                # ✅ DELAY THÔNG MINH - Chỉ cho file video, không cho camera
-                if not is_camera:
-                    processing_time = time.time() - frame_start_time
-                    sleep_time = frame_delay - processing_time
-                    
-                    if sleep_time > 0:
-                        # Còn thời gian → sleep phần còn lại
-                        time.sleep(sleep_time)
-                    elif abs(sleep_time) > 0.01:  # Chậm hơn 10ms
-                        # Cảnh báo mỗi 5 giây (không spam console)
-                        if frame_count % int(fps * 5) == 0:
-                            print(f"[WARN] Xử lý chậm hơn FPS gốc: {abs(sleep_time)*1000:.0f}ms/frame")
+                # Emit frame để hiển thị - chỉ mỗi 2 frames để giảm tải (tốt cho camera 20 FPS)
+                self.ui_update_counter += 1
+                if self.ui_update_counter >= 2 or not is_camera:
+                    self.frame_ready.emit(vis, total_count, 0.0)
+                    self.ui_update_counter = 0
                 
                 # Shift gray buffers
                 prev2_gray = prev_gray
                 prev_gray = gray
+                
+                # Đồng bộ FPS cho video file - giữ đúng tốc độ gốc
+                if not is_camera and frame_delay > 0:
+                    current_time = time.time()
+                    elapsed = current_time - last_frame_time
+                    sleep_time = frame_delay - elapsed
+                    
+                    if sleep_time > 0:
+                        # Sleep để giữ đúng FPS gốc
+                        time.sleep(sleep_time)
+                    
+                    last_frame_time = time.time()
             
             # Done
             cap.release()
@@ -984,9 +948,17 @@ class FishCountingApp(QMainWindow):
             self.preview_cap = cv2.VideoCapture(self.camera_index)
         
         if self.preview_cap.isOpened():
-            # Bật đầu timer (30 FPS = 33ms)
-            self.preview_timer.start(33)
-            print("[INFO] Preview camera đã bật đầu")
+            # Lấy FPS camera thực tế
+            camera_fps = self.preview_cap.get(cv2.CAP_PROP_FPS)
+            if camera_fps <= 0 or camera_fps > 60:
+                camera_fps = 20  # Mặc định 20 FPS cho camera thấp
+            
+            # Tính interval (ms) - giới hạn tối đa 30 FPS preview
+            target_fps = min(camera_fps, 30)
+            interval_ms = int(1000 / target_fps)
+            
+            self.preview_timer.start(interval_ms)
+            print(f"[INFO] Preview camera đã bật (Camera: {camera_fps:.0f} FPS, Preview: {target_fps:.0f} FPS)")
         else:
             QMessageBox.warning(self, "Lỗi", "Không thể mở camera để preview")
     

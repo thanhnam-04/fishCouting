@@ -70,7 +70,7 @@ def get_color_mask(frame):
     return mask
 
 
-def find_detections(frame, gray, prev_gray_loc, prev2_gray_loc, DET_TOP_Y, DET_BOTTOM_Y, bg_state):
+def find_detections(frame, gray, prev_gray_loc, prev2_gray_loc, DET_LEFT_X, DET_RIGHT_X, bg_state):
     """
     Tìm các detections trong frame
     Returns: (dets, combined_vis, combined_motion_vis, flow_mask_vis)
@@ -109,8 +109,8 @@ def find_detections(frame, gray, prev_gray_loc, prev2_gray_loc, DET_TOP_Y, DET_B
         cx = int(x + wc / 2)
         cy = int(y + hc / 2)
         
-        # Chỉ giữ detections trong vùng detection [DET_TOP_Y, DET_BOTTOM_Y]
-        if cy < DET_TOP_Y or cy > DET_BOTTOM_Y:
+        # Chỉ giữ detections trong vùng detection [DET_LEFT_X, DET_RIGHT_X]
+        if cx < DET_LEFT_X or cx > DET_RIGHT_X:
             continue
         
         x1, y1, x2, y2 = max(0, x), max(0, y), min(w_f, x + wc), min(h_f, y + hc)
