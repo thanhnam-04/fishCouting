@@ -163,7 +163,7 @@ def create_info_panel(width, height, vid_name="Camera", fps=0, frame_count=0):
     return panel
 
 
-def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
+def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count, det_to_track={}):
     """
     Vẽ visualization lên frame - HIỂN THỊ KHUNG DETECT CÁ VÀ VẠCH ĐẾM
     Args:
@@ -174,6 +174,7 @@ def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
         EXIT_X: vị trí vạch exit (vạch đếm)
         h: chiều cao frame
         total_count: số lượng đã đếm
+        det_to_track: dict mapping detection index -> track ID
     """
     # ✅ VẼ VẠCH ĐẾM (EXIT LINE) - Vạch màu đỏ rõ ràng
     # Vẽ vạch đứt nét để dễ nhìn
@@ -187,7 +188,7 @@ def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
     
     
     # ✅ Vẽ detections (khung mỏng màu vàng nhạt)
-    for det in dets:
+    for det_idx, det in enumerate(dets):
         bx, by, bw, bh = det['bbox']
         
         # Vẽ khung mỏng màu vàng
@@ -196,6 +197,12 @@ def draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count):
         # Vẽ centroid nhỏ gọn
         cx, cy = det['centroid']
         cv2.circle(vis, (int(cx), int(cy)), 3, (0, 255, 255), -1)
+        
+        # Hiển thị track ID nếu detection được match với track
+        if det_idx in det_to_track:
+            track_id = det_to_track[det_idx]
+            cv2.putText(vis, f"T{track_id}", (bx + 2, by + 15), 
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 255), 1)
     
     # ✅ Vẽ tracks với MÀU KHÁC NHAU cho đã đếm / chưa đếm
     for tid, t in tracks.items():

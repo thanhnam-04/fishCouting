@@ -38,7 +38,7 @@ class VideoProcessThread(QThread):
     finished = pyqtSignal(int)  # total_count
     error = pyqtSignal(str)  # error message
     
-    def __init__(self, video_path, fish_size, rotate_camera=False, camera_rotation=0, camera_flip=False, save_output=False, output_path=None):
+    def __init__(self, video_path, fish_size, rotate_camera=False, camera_rotation=0, camera_flip=False, save_output=False, output_path=None, save_frames=False, frames_folder=None):
         super().__init__()
         self.video_path = video_path
         self.fish_size = fish_size
@@ -48,6 +48,8 @@ class VideoProcessThread(QThread):
         self.is_running = True
         self.save_output = save_output  # Có lưu output không
         self.output_path = output_path  # Đường dẫn file output
+        self.save_frames = save_frames  # Có lưu từng frame không
+        self.frames_folder = frames_folder  # Thư mục lưu frames
         self.ui_update_counter = 0  # Đếm frame để cập nhật UI
         
     def run(self):
@@ -136,7 +138,14 @@ class VideoProcessThread(QThread):
                 fps = cap.get(cv2.CAP_PROP_FPS)
                 if fps == 0 or fps > 120:
                     fps = 30  # Default FPS
-                print(f"[INFO] Lưu output vào: {self.output_path} (FPS: {fps})")
+                # Khởi tạo VideoWriter với kích thước frame đã resize
+                out_writer = cv2.VideoWriter(self.output_path, fourcc, fps, (w, h))
+                print(f"[INFO] Lưu output vào: {self.output_path} (FPS: {fps}, Size: {w}x{h})")
+            
+            # Tạo thư mục lưu frames nếu cần
+            if self.save_frames and self.frames_folder:
+                os.makedirs(self.frames_folder, exist_ok=True)
+                print(f"[INFO] Lưu frames vào: {self.frames_folder}")
             
             # Đồng bộ FPS cho video file (không cho camera)
             video_fps = 0
@@ -217,10 +226,16 @@ class VideoProcessThread(QThread):
                     track_preds.append((pred_cx, pred_cy, st))
                 
                 # Matching
+                det_to_track = {}  # Map detection index -> track ID
                 if len(tracks) > 0 and len(dets) > 0:
                     matches, unmatched_t, unmatched_d = match_detections_to_tracks(
                         tracks, track_ids, track_preds, dets
                     )
+                    
+                    # Lưu mapping từ detection index sang track ID
+                    for ti, dj in matches:
+                        track_id = track_ids[ti]
+                        det_to_track[dj] = track_id
                     
                     update_matched_tracks(tracks, track_ids, matches, dets)
                     update_unmatched_tracks(tracks, track_ids, unmatched_t)
@@ -301,11 +316,21 @@ class VideoProcessThread(QThread):
                 
                 # Visualization
                 vis = frame.copy()
-                vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count)
+                vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count, det_to_track)
+                
+                # Hiển thị số đếm ở góc trên bên trái
+                cv2.putText(vis, f"Count: {total_count}", (10, 30), 
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
                 
                 # Lưu frame vào output nếu cần
                 if out_writer is not None:
                     out_writer.write(vis)
+                
+                # Lưu từng frame nếu cần
+                if self.save_frames and self.frames_folder:
+                    frame_filename = f"frame_{frame_idx:06d}.jpg"
+                    frame_path = os.path.join(self.frames_folder, frame_filename)
+                    cv2.imwrite(frame_path, vis)
                 
                 # Emit frame để hiển thị - chỉ mỗi 2 frames để giảm tải (tốt cho camera 20 FPS)
                 self.ui_update_counter += 1
@@ -334,6 +359,10 @@ class VideoProcessThread(QThread):
             if out_writer is not None:
                 out_writer.release()
                 print(f"[INFO] Đã lưu video output: {self.output_path}")
+            
+            if self.save_frames and self.frames_folder:
+                print(f"[INFO] Đã lưu {frame_idx + 1} frames vào: {self.frames_folder}")
+            
             self.finished.emit(total_count)
             
         except Exception as e:
@@ -358,6 +387,8 @@ class FishCountingApp(QMainWindow):
         self.camera_flip = False  # Lật trái/phải (horizontal flip)
         self.save_output = False  # Có lưu output không
         self.output_path = None  # Đường dẫn file output
+        self.save_frames = False  # Có lưu từng frame không
+        self.frames_folder = None  # Thư mục lưu frames
         
         # Preview camera
         self.preview_timer = QTimer()
@@ -656,6 +687,61 @@ class FishCountingApp(QMainWindow):
         self.save_output_group.setLayout(save_output_layout)
         control_layout.addWidget(self.save_output_group)
         
+        # === SAVE FRAMES GROUP ===
+        self.save_frames_group = QGroupBox("💾 Lưu Từng Frame")
+        self.save_frames_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        save_frames_layout = QVBoxLayout()
+        
+        # Checkbox
+        self.save_frames_checkbox = QCheckBox("Lưu từng frame thành ảnh")
+        self.save_frames_checkbox.setFont(QFont("Arial", 10))
+        self.save_frames_checkbox.setStyleSheet("QCheckBox { color: #2c3e50; }")
+        self.save_frames_checkbox.stateChanged.connect(self.toggle_save_frames)
+        save_frames_layout.addWidget(self.save_frames_checkbox)
+        
+        # Button chọn thư mục
+        self.select_frames_folder_btn = QPushButton("📁 Chọn Thư Mục")
+        self.select_frames_folder_btn.setFont(QFont("Arial", 10))
+        self.select_frames_folder_btn.setMinimumHeight(40)
+        self.select_frames_folder_btn.setEnabled(False)
+        self.select_frames_folder_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #3498db;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                padding: 10px;
+            }
+            QPushButton:hover:enabled {
+                background-color: #2980b9;
+            }
+            QPushButton:pressed:enabled {
+                background-color: #21618c;
+            }
+            QPushButton:disabled {
+                background-color: #95a5a6;
+            }
+        """)
+        self.select_frames_folder_btn.clicked.connect(self.select_frames_folder)
+        save_frames_layout.addWidget(self.select_frames_folder_btn)
+        
+        # Label hiển thị thư mục
+        self.frames_folder_label = QLabel("Chưa chọn")
+        self.frames_folder_label.setWordWrap(True)
+        self.frames_folder_label.setFont(QFont("Arial", 8))
+        self.frames_folder_label.setStyleSheet("""
+            QLabel {
+                color: #7f8c8d;
+                padding: 8px;
+                background-color: #ecf0f1;
+                border-radius: 5px;
+            }
+        """)
+        save_frames_layout.addWidget(self.frames_folder_label)
+        
+        self.save_frames_group.setLayout(save_frames_layout)
+        control_layout.addWidget(self.save_frames_group)
+        
         # Camera rotation selection (chỉ hiển khi dùng camera)
         self.rotation_group = QGroupBox("🔄 Xoay Camera")
         self.rotation_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
@@ -855,6 +941,54 @@ class FishCountingApp(QMainWindow):
             self.output_path = file_path
             self.output_path_label.setText(f"📁 {os.path.basename(file_path)}")
             print(f"[INFO] Đường dẫn output: {file_path}")
+    
+    def toggle_save_frames(self, state):
+        """Đổi trạng thái lưu frames"""
+        self.save_frames = (state == 2)  # Qt.CheckState.Checked = 2
+        self.select_frames_folder_btn.setEnabled(self.save_frames)
+        
+        if self.save_frames:
+            print(f"[INFO] Chế độ lưu frames: BẬT")
+        else:
+            self.frames_folder = None
+            self.frames_folder_label.setText("Chưa chọn")
+            print(f"[INFO] Chế độ lưu frames: TẮT")
+    
+    def select_frames_folder(self):
+        """Tự động tạo thư mục lưu frames"""
+        # Tạo tên thư mục mặc định dựa trên video
+        if self.video_path and not self.is_using_camera:
+            base_name = os.path.splitext(os.path.basename(self.video_path))[0]
+            default_dir = os.path.dirname(self.video_path)
+            folder_name = f"{base_name}_frames"
+            folder_path = os.path.join(default_dir, folder_name)
+            
+            # Tạo tên unique nếu thư mục đã tồn tại
+            counter = 1
+            original_folder_path = folder_path
+            while os.path.exists(folder_path):
+                folder_name = f"{base_name}_frames_{counter}"
+                folder_path = os.path.join(default_dir, folder_name)
+                counter += 1
+        else:
+            # Mặc định cho camera hoặc khi chưa chọn video
+            folder_path = os.path.join(os.getcwd(), "frames_output")
+            counter = 1
+            while os.path.exists(folder_path):
+                folder_path = os.path.join(os.getcwd(), f"frames_output_{counter}")
+                counter += 1
+        
+        # Tạo thư mục
+        os.makedirs(folder_path, exist_ok=True)
+        self.frames_folder = folder_path
+        self.frames_folder_label.setText(f"📁 {os.path.basename(folder_path)}")
+        print(f"[INFO] Đã tạo thư mục lưu frames: {folder_path}")
+        
+        QMessageBox.information(
+            self, 
+            "Thư mục đã tạo", 
+            f"Frames sẽ được lưu vào:\n{folder_path}"
+        )
         
     def select_video(self):
         """Chọn file video"""
@@ -1036,7 +1170,9 @@ class FishCountingApp(QMainWindow):
             self.camera_rotation, 
             self.camera_flip,
             self.save_output,
-            self.output_path
+            self.output_path,
+            self.save_frames,
+            self.frames_folder
         )
         self.video_thread.frame_ready.connect(self.update_frame)
         self.video_thread.finished.connect(self.video_finished)
