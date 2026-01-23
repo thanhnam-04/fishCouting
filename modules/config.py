@@ -17,8 +17,8 @@ VERBOSE = True
 CAMERA_FLIP = 0  # Đổi thành 1 hoặc -1 nếu cần
 
 # ---------------- DETECTION CONFIG ----------------
-COLOR_THRESH = 80
-MIN_AREA = 100
+COLOR_THRESH = 45
+MIN_AREA = 20
 MAX_AREA = 50000000
 DETECT_EVERY = 1
 
