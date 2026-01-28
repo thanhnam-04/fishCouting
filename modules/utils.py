@@ -185,9 +185,6 @@ def draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count):
         cv2.line(vis, (x, EXIT_Y), (min(x + dash_length, w), EXIT_Y), (0, 0, 255), 3)
         x += dash_length + gap_length
     
-
-
-    
     # ✅ Vẽ detections (khung mỏng màu vàng nhạt)
     for det in dets:
         bx, by, bw, bh = det['bbox']

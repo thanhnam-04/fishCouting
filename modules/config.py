@@ -9,6 +9,13 @@ SAVE_OUTPUT = True
 OUTPUT_PATH = "output.mp4"
 VERBOSE = True
 
+# ---------------- FRAME SAVING CONFIG ----------------
+SAVE_FRAMES = True  # Tự động lưu frames khi xử lý video
+FRAMES_DIR = "saved_frames"  # Thư mục lưu frames
+SAVE_FRAME_INTERVAL = 1  # Lưu TẤT CẢ frames (mỗi frame đều được lưu)
+SAVE_ORIGINAL_FRAME = False  # False: FULL SIZE + CÓ visualization (bbox, count) ✅ 
+                             # True: FULL SIZE + KHÔNG visualization (frame gốc sạch)
+
 # Camera flip options (cho camera bị ngược)
 # 0: lật theo trục dọc (vertical flip - lật trên/dưới)
 # 1: lật theo trục ngang (horizontal flip - lật trái/phải) 
@@ -17,7 +24,7 @@ VERBOSE = True
 CAMERA_FLIP = 0  # Đổi thành 1 hoặc -1 nếu cần
 
 # ---------------- DETECTION CONFIG ----------------
-COLOR_THRESH = 85
+COLOR_THRESH = 110
 MIN_AREA = 100
 MAX_AREA = 50000000
 DETECT_EVERY = 1
