@@ -36,6 +36,7 @@ MIN_TRACK_AGE = 1           # Track phải tồn tại >= N frames mới đượ
 RECENT_EXIT_TTL = 15        # Số frames để lưu recent_exits (tránh đếm trùng)
 RECENT_EXIT_DIST = 20       # Khoảng cách (px) centroid để coi là trùng với exit trước đó
 RIGHTWARD_MIN_TRAVEL = 3    # (Không dùng trong code hiện tại)
+TWO_FISH_AREA_THRESHOLD = 3700  # Ngưỡng diện tích bbox để coi là 2 con cá dính nhau (px²). Tăng = khó nhận x2 hơn
 
 
 # OUTPUT CONFIG
@@ -411,7 +412,6 @@ for vid_path in VIDEO_LIST:
                 
                 # Estimate area from bbox
                 bbox_area = bw_box * bh_box
-                TWO_FISH_AREA_THRESHOLD = 3700
                 if bbox_area > TWO_FISH_AREA_THRESHOLD:
                     count_increment = 2
                     if VERBOSE:
@@ -509,8 +509,7 @@ for vid_path in VIDEO_LIST:
                 # Estimate area from bbox (approximation)
                 bbox_area = bw_box * bh_box
                 
-                # If area is large (>3700), count as 2 fish
-                TWO_FISH_AREA_THRESHOLD = 3700
+                # If area is large, count as 2 fish
                 if bbox_area > TWO_FISH_AREA_THRESHOLD:
                     count_increment = 2
                     if VERBOSE:
@@ -559,7 +558,6 @@ for vid_path in VIDEO_LIST:
                     cv2.rectangle(vis, (int(bx),int(by)), (int(bx+bw_box), int(by+bh_box)), (0,255,0), 1)
             
             # Draw tracks with color coding based on bbox area
-            TWO_FISH_AREA_THRESHOLD = 3700
             for tid, t in tracks.items():
                 bx,by,bw_box,bh_box = t['bbox']
                 cx,cy = t['centroid']
