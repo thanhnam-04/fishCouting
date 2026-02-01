@@ -237,51 +237,8 @@ def draw_visualization(vis, tracks, dets, DET_START, EXIT_LINE, w, h, total_coun
         # Vẽ centroid
         cv2.circle(vis, (cx, cy), 4, color, -1)
         
-        # Vẽ ID và trạng thái phía trên bbox
-        text_size = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 2)[0]
-        text_bg_x1 = bx
-        text_bg_y1 = by - 25
-        text_bg_x2 = bx + text_size[0] + 10
-        text_bg_y2 = by - 5
-        
-        # Nền cho text
-        cv2.rectangle(vis, (text_bg_x1, text_bg_y1), (text_bg_x2, text_bg_y2), (0, 0, 0), -1)
-        cv2.rectangle(vis, (text_bg_x1, text_bg_y1), (text_bg_x2, text_bg_y2), label_color, 1)
-        
-        # Text ID
-        cv2.putText(vis, label_text, (bx + 5, by - 10), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, label_color, 2)
+        # Không hiển thị ID (đã xóa theo yêu cầu)
     
-    # ✅ HIỂN THỊ SỐ ĐẾM TỔNG Ở GÓC TRÊN TRÁI VIDEO (nhỏ gọn)
-    count_text = f"Count: {total_count}"
-    
-    # Tính kích thước text
-    font_scale = 0.6
-    thickness = 2
-    text_size = cv2.getTextSize(count_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)[0]
-    
-    # Vị trí góc trên trái
-    margin = 10
-    text_x = margin + 5
-    text_y = margin + text_size[1] + 5
-    
-    # Vẽ nền cho text (hình chữ nhật với padding)
-    padding = 8
-    bg_x1 = margin
-    bg_y1 = margin
-    bg_x2 = margin + text_size[0] + padding * 2
-    bg_y2 = margin + text_size[1] + padding * 2
-    
-    # Nền đen với độ trong suốt
-    overlay = vis.copy()
-    cv2.rectangle(overlay, (bg_x1, bg_y1), (bg_x2, bg_y2), (0, 0, 0), -1)
-    cv2.addWeighted(overlay, 0.7, vis, 0.3, 0, vis)
-    
-    # Viền màu xanh lá
-    cv2.rectangle(vis, (bg_x1, bg_y1), (bg_x2, bg_y2), (0, 255, 0), 2)
-    
-    # Text số đếm màu xanh lá sáng
-    cv2.putText(vis, count_text, (text_x, text_y), 
-                cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 255, 0), thickness)
+    # Không hiển thị số đếm trên video (đã xóa theo yêu cầu)
     
     return vis

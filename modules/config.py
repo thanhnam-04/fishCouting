@@ -5,12 +5,12 @@ Configuration module - Chứa tất cả các tham số cấu hình
 # ---------------- VIDEO CONFIG ----------------
 SCALE = 0.4
 SHOW_VIS = True
-SAVE_OUTPUT = True
+SAVE_OUTPUT = False  # ĐÃ XÓA chức năng lưu video
 OUTPUT_PATH = "output.mp4"
 VERBOSE = True
 
 # ---------------- FRAME SAVING CONFIG ----------------
-SAVE_FRAMES = True  # Tự động lưu frames khi xử lý video
+SAVE_FRAMES = False  # ĐÃ XÓA chức năng lưu frames
 FRAMES_DIR = "saved_frames"  # Thư mục lưu frames
 SAVE_FRAME_INTERVAL = 1  # Lưu TẤT CẢ frames (mỗi frame đều được lưu)
 SAVE_ORIGINAL_FRAME = False  # False: FULL SIZE + CÓ visualization (bbox, count) ✅ 
@@ -24,8 +24,8 @@ SAVE_ORIGINAL_FRAME = False  # False: FULL SIZE + CÓ visualization (bbox, count
 CAMERA_FLIP = 0  # Đổi thành 1 hoặc -1 nếu cần
 
 # ---------------- DETECTION CONFIG ----------------
-COLOR_THRESH = 50
-MIN_AREA = 100
+COLOR_THRESH = 61
+MIN_AREA = 10
 MAX_AREA = 50000000
 DETECT_EVERY = 1
 
@@ -33,7 +33,7 @@ DETECT_EVERY = 1
 ALPHA_BG = 0.01
 MOTION_THRESH = 12
 OPTICAL_FLOW_MG_THR = 1.2
-USE_OPTICAL_FLOW = False  # ✅ TẮT optical flow để tăng tốc
+USE_OPTICAL_FLOW = True  # ✅ TẮT optical flow để tăng tốc
 RECENT_MOTION_FRAMES = 6
 
 # ---------------- TRACKING CONFIG ----------------

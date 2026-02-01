@@ -14,6 +14,7 @@ from PyQt6.QtGui import QImage, QPixmap, QFont
 
 from modules.video_processor import process_video
 from modules import config
+import importlib
 
 
 def check_available_cameras():
@@ -38,31 +39,43 @@ class VideoProcessThread(QThread):
     finished = pyqtSignal(int)  # total_count
     error = pyqtSignal(str)  # error message
     
-    def __init__(self, video_path, fish_size, rotate_camera=False, camera_rotation=0, flip_horizontal=False, flip_vertical=False, save_output=False, output_path=None, debug_mode=False, line_position='bottom'):
+    def __init__(self, video_path, config_module, rotate_camera=False, camera_rotation=0, flip_horizontal=False, flip_vertical=False, line_position='bottom'):
         super().__init__()
         self.video_path = video_path
-        self.fish_size = fish_size
+        self.config_module = config_module  # Config module thay vì fish_size
         self.rotate_camera = rotate_camera
         self.camera_rotation = camera_rotation  # 0: 0°, 1: 90°, 2: 180°, 3: 270°
         self.flip_horizontal = flip_horizontal  # Lật trái/phải (horizontal flip)
         self.flip_vertical = flip_vertical  # Lật trên/dưới (vertical flip)
         self.is_running = True
-        self.save_output = save_output  # Có lưu output không
-        self.output_path = output_path  # Đường dẫn file output
-        self.debug_mode = debug_mode  # Chế độ xem threshold/contour
         self.line_position = line_position  # 'bottom' hoặc 'right'
         
     def run(self):
         """Chạy video processing"""
         try:
-            # Áp dụng preset cho kích thước cá
-            config.apply_preset(self.fish_size)
+            # ✅ QUAN TRỌNG: Thay thế module config trong sys.modules
+            # để các modules khác (detection, tracking, utils) dùng config đúng
+            import sys
+            old_config = sys.modules.get('modules.config')
+            sys.modules['modules.config'] = self.config_module
+            
+            # Sử dụng config module đã được truyền vào
+            config = self.config_module
             
             # Tắt SHOW_VIS và SAVE_OUTPUT vì sẽ hiển thị trong PyQt6
             config.SHOW_VIS = False
             config.SAVE_OUTPUT = False
             
             # Import lại các modules để dùng config mới
+            import importlib
+            from modules import detection, tracking, utils
+            
+            # Reload để áp dụng config mới
+            importlib.reload(detection)
+            importlib.reload(tracking)
+            importlib.reload(utils)
+            
+            # Import các hàm cần dùng
             from modules.detection import (
                 preprocess_gray, find_detections, get_bg_motion
             )
@@ -178,23 +191,6 @@ class VideoProcessThread(QThread):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
             
             vid_basename = f"camera_{self.video_path}" if is_camera else os.path.basename(self.video_path)
-            
-            # Tạo thư mục lưu frames nếu cần (chỉ cho video file, không cho camera)
-            frames_dir = None
-            if config.SAVE_FRAMES and not is_camera:
-                # Tạo tên thư mục dựa trên tên video
-                video_name = os.path.splitext(vid_basename)[0]
-                frames_dir = os.path.join(config.FRAMES_DIR, video_name)
-                os.makedirs(frames_dir, exist_ok=True)
-                print(f"[INFO] Lưu frames vào: {frames_dir}")
-            
-            # Khởi tạo VideoWriter nếu cần lưu output
-            out_writer = None
-            if self.save_output and self.output_path and not is_camera:
-                fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-                # Sử dụng FPS đã đọc ở trên
-                out_writer = cv2.VideoWriter(self.output_path, fourcc, fps, (w, h))
-                print(f"[INFO] Lưu output vào: {self.output_path} (FPS: {fps})")
             
             # ✅ THÊM: Tracking thời gian xử lý
             total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if not is_camera else 0
@@ -402,56 +398,12 @@ class VideoProcessThread(QThread):
                 # Update track state
                 update_track_state(tracks)
                 
-                # Visualization - Chọn chế độ hiển thị
-                if self.debug_mode and combined_mask is not None:
-                    # Chế độ DEBUG: Hiển thị threshold/contour
-                    vis = cv2.cvtColor(combined_mask, cv2.COLOR_GRAY2BGR)
-                    
-                    # Vẽ contours lên debug view
-                    for det in dets:
-                        bx, by, bw, bh = det['bbox']
-                        cv2.rectangle(vis, (bx, by), (bx + bw, by + bh), (0, 255, 0), 2)
-                        cx, cy = det['centroid']
-                        cv2.circle(vis, (int(cx), int(cy)), 3, (0, 0, 255), -1)
-                    
-                    # Vẽ vạch detection zone
-                    if self.line_position == 'right':
-                        cv2.line(vis, (DET_LEFT_X, 0), (DET_LEFT_X, h), (255, 0, 0), 2)
-                        cv2.line(vis, (EXIT_X, 0), (EXIT_X, h), (0, 0, 255), 2)
-                    else:
-                        cv2.line(vis, (0, DET_TOP_Y), (w, DET_TOP_Y), (255, 0, 0), 2)
-                        cv2.line(vis, (0, EXIT_Y), (w, EXIT_Y), (0, 0, 255), 2)
-                    
-                    # Chỉ hiển thị Count
-                    cv2.putText(vis, f"Count: {total_count}", (10, 30),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+                # Visualization - Hiển thị video màu với tracking
+                vis = frame.copy()
+                if self.line_position == 'right':
+                    vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, w, h, total_count, line_position='right')
                 else:
-                    # Chế độ NORMAL: Hiển thị video màu với tracking
-                    vis = frame.copy()
-                    if self.line_position == 'right':
-                        vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, w, h, total_count, line_position='right')
-                    else:
-                        vis = draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count, line_position='bottom')
-                
-                # Tự động lưu frame ảnh theo interval (chỉ cho video file)
-                if frames_dir is not None and frame_idx % config.SAVE_FRAME_INTERVAL == 0:
-                    if config.SAVE_ORIGINAL_FRAME:
-                        # Lưu frame gốc FULL SIZE KHÔNG có visualization
-                        frame_to_save = frame_raw
-                    else:
-                        # Lưu frame FULL SIZE CÓ visualization (upscale vis về kích thước gốc)
-                        h0, w0 = frame_raw.shape[:2]
-                        frame_to_save = cv2.resize(vis, (w0, h0))
-                    
-                    frame_filename = f"frame_{frame_idx:06d}.jpg"
-                    frame_path = os.path.join(frames_dir, frame_filename)
-                    cv2.imwrite(frame_path, frame_to_save)
-                    if frame_idx % (config.SAVE_FRAME_INTERVAL * 10) == 0:  # Log mỗi 10 lần lưu
-                        print(f"[INFO] Đã lưu frame: {frame_filename}")
-                
-                # Lưu frame vào output nếu cần
-                if out_writer is not None:
-                    out_writer.write(vis)
+                    vis = draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count, line_position='bottom')
                 
                 # Emit frame để hiển thị
                 self.frame_ready.emit(vis, total_count, 0.0)
@@ -465,14 +417,6 @@ class VideoProcessThread(QThread):
             
             # Done
             cap.release()
-            if out_writer is not None:
-                out_writer.release()
-                print(f"[INFO] Đã lưu video output: {self.output_path}")
-            
-            # Thông báo số lượng frames đã lưu
-            if frames_dir is not None:
-                saved_frames_count = len([f for f in os.listdir(frames_dir) if f.endswith('.jpg')])
-                print(f"[INFO] Đã lưu {saved_frames_count} frames vào: {frames_dir}")
             
             self.finished.emit(total_count)
             
@@ -497,9 +441,6 @@ class FishCountingApp(QMainWindow):
         self.camera_rotation = 0  # 0: 0°, 1: 90°, 2: 180°, 3: 270°
         self.flip_horizontal = False  # Lật trái/phải (horizontal flip)
         self.flip_vertical = False  # Lật trên/dưới (vertical flip)
-        self.save_output = False  # Có lưu output không
-        self.output_path = None  # Đường dẫn file output
-        self.debug_mode = False  # Chế độ xem threshold/contour
         
         # Preview camera
         self.preview_timer = QTimer()
@@ -680,9 +621,84 @@ class FishCountingApp(QMainWindow):
         source_group.setLayout(source_layout)
         control_layout.addWidget(source_group)
         
-        # Fish size selection
-        fish_size_group = QGroupBox("Kích Thước Cá")
+        # Config selection (Chọn loại cá)
+        config_group = QGroupBox("🐟 Loại Cá")
+        config_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        config_layout = QVBoxLayout()
+        
+        self.config_combo = QComboBox()
+        self.config_combo.addItem("🎲 Rubik", "configrubik")
+        self.config_combo.addItem("🐱 Cá To", "configcato")
+        self.config_combo.addItem("🐟 Cá Trung bình", "configcatb")
+        self.config_combo.addItem("🦈 Cá Bé", "configcabe")
+        self.config_combo.setFont(QFont("Arial", 9))
+        self.config_combo.setMinimumHeight(35)
+        self.config_combo.setStyleSheet("""
+            QComboBox {
+                background-color: white;
+                color: black;
+                border: 2px solid #bdc3c7;
+                border-radius: 5px;
+                padding: 5px;
+                padding-left: 10px;
+            }
+            QComboBox:hover {
+                border: 2px solid #3498db;
+                background-color: #f8f9fa;
+            }
+            QComboBox:on {
+                background-color: white;
+                color: black;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 30px;
+            }
+            QComboBox::down-arrow {
+                image: none;
+                border-left: 5px solid transparent;
+                border-right: 5px solid transparent;
+                border-top: 5px solid #333;
+                width: 0;
+                height: 0;
+            }
+            QComboBox QAbstractItemView {
+                background-color: white;
+                color: black;
+                selection-background-color: #e3f2fd;
+                selection-color: black;
+                border: 1px solid #bdc3c7;
+                outline: none;
+            }
+            QComboBox QAbstractItemView::item {
+                padding: 8px;
+                color: black;
+            }
+            QComboBox QAbstractItemView::item:hover {
+                background-color: #e3f2fd;
+                color: black;
+            }
+            QComboBox QAbstractItemView::item:selected {
+                background-color: #bbdefb;
+                color: black;
+            }
+        """)
+        config_layout.addWidget(self.config_combo)
+        
+        # Info label
+        info_label = QLabel("Chọn config phù hợp với loại cá bạn đếm")
+        info_label.setWordWrap(True)
+        info_label.setFont(QFont("Arial", 8))
+        info_label.setStyleSheet("color: #7f8c8d; padding: 5px;")
+        config_layout.addWidget(info_label)
+        
+        config_group.setLayout(config_layout)
+        control_layout.addWidget(config_group)
+        
+        # Fish size selection (GIỮ LẠI để tương thích ngược)
+        fish_size_group = QGroupBox("Kích Thước Cá (Legacy)")
         fish_size_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        fish_size_group.setVisible(False)  # Ẩn đi vì không dùng nữa
         fish_size_layout = QVBoxLayout()
         
         self.fish_size_combo = QComboBox()
@@ -743,14 +759,15 @@ class FishCountingApp(QMainWindow):
         fish_size_layout.addWidget(self.fish_size_combo)
         
         # Info label
-        info_label = QLabel("Chọn kích thước cá trước khi bắt đầu đếm")
-        info_label.setWordWrap(True)
-        info_label.setFont(QFont("Arial", 8))
-        info_label.setStyleSheet("color: #7f8c8d; padding: 5px;")
-        fish_size_layout.addWidget(info_label)
+        info_label_legacy = QLabel("Chọn kích thước cá trước khi bắt đầu đếm")
+        info_label_legacy.setWordWrap(True)
+        info_label_legacy.setFont(QFont("Arial", 8))
+        info_label_legacy.setStyleSheet("color: #7f8c8d; padding: 5px;")
+        fish_size_layout.addWidget(info_label_legacy)
         
         fish_size_group.setLayout(fish_size_layout)
-        control_layout.addWidget(fish_size_group)
+        # KHÔNG thêm vào control_layout vì đã ẩn (setVisible(False))
+        # control_layout.addWidget(fish_size_group)
         
         # Line position selection (Vị trí vạch đếm)
         line_pos_group = QGroupBox("📏 Vị Trí Vạch Đếm")
@@ -823,82 +840,6 @@ class FishCountingApp(QMainWindow):
         
         line_pos_group.setLayout(line_pos_layout)
         control_layout.addWidget(line_pos_group)
-        
-        # Save output group (chỉ hiện khi chọn file video)
-        self.save_output_group = QGroupBox("💾 Lưu Video Output")
-        self.save_output_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
-        self.save_output_group.setVisible(False)  # Ẩn mặc định
-        save_output_layout = QVBoxLayout()
-        
-        # Checkbox lưu output
-        from PyQt6.QtWidgets import QCheckBox
-        self.save_output_checkbox = QCheckBox("Lưu video đã xử lý")
-        self.save_output_checkbox.setFont(QFont("Arial", 10))
-        self.save_output_checkbox.setStyleSheet("""
-            QCheckBox {
-                color: #2c3e50;
-                padding: 5px;
-            }
-            QCheckBox::indicator {
-                width: 20px;
-                height: 20px;
-            }
-            QCheckBox::indicator:unchecked {
-                border: 2px solid #bdc3c7;
-                background-color: white;
-                border-radius: 3px;
-            }
-            QCheckBox::indicator:checked {
-                border: 2px solid #27ae60;
-                background-color: #27ae60;
-                border-radius: 3px;
-            }
-        """)
-        self.save_output_checkbox.stateChanged.connect(self.toggle_save_output)
-        save_output_layout.addWidget(self.save_output_checkbox)
-        
-        # Nút chọn đường dẫn lưu
-        self.select_output_btn = QPushButton("📂 Chọn Nơi Lưu")
-        self.select_output_btn.setFont(QFont("Arial", 9))
-        self.select_output_btn.setMinimumHeight(35)
-        self.select_output_btn.setEnabled(False)
-        self.select_output_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #3498db;
-                color: white;
-                border: none;
-                border-radius: 5px;
-                padding: 8px;
-            }
-            QPushButton:hover:enabled {
-                background-color: #2980b9;
-            }
-            QPushButton:pressed:enabled {
-                background-color: #21618c;
-            }
-            QPushButton:disabled {
-                background-color: #95a5a6;
-            }
-        """)
-        self.select_output_btn.clicked.connect(self.select_output_path)
-        save_output_layout.addWidget(self.select_output_btn)
-        
-        # Label hiển thị đường dẫn
-        self.output_path_label = QLabel("Chưa chọn")
-        self.output_path_label.setWordWrap(True)
-        self.output_path_label.setFont(QFont("Arial", 8))
-        self.output_path_label.setStyleSheet("""
-            QLabel {
-                color: #7f8c8d;
-                padding: 8px;
-                background-color: #ecf0f1;
-                border-radius: 5px;
-            }
-        """)
-        save_output_layout.addWidget(self.output_path_label)
-        
-        self.save_output_group.setLayout(save_output_layout)
-        control_layout.addWidget(self.save_output_group)
         
         # Camera rotation selection (chỉ hiển khi dùng camera)
         self.rotation_group = QGroupBox("🔄 Xoay Camera")
@@ -993,46 +934,6 @@ class FishCountingApp(QMainWindow):
         
         self.flip_group.setLayout(flip_layout)
         control_layout.addWidget(self.flip_group)
-        
-        # Debug mode group (hiển thị cho cả camera và video)
-        self.debug_group = QGroupBox("🔍 Chế Độ Xem")
-        self.debug_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
-        debug_layout = QVBoxLayout()
-        
-        from PyQt6.QtWidgets import QCheckBox
-        self.debug_checkbox = QCheckBox("🎯 Debug: Xem Threshold/Contour")
-        self.debug_checkbox.setFont(QFont("Arial", 9))
-        self.debug_checkbox.setStyleSheet("""
-            QCheckBox {
-                color: #2c3e50;
-                padding: 8px;
-            }
-            QCheckBox::indicator {
-                width: 22px;
-                height: 22px;
-            }
-            QCheckBox::indicator:unchecked {
-                border: 2px solid #bdc3c7;
-                background-color: white;
-                border-radius: 3px;
-            }
-            QCheckBox::indicator:checked {
-                border: 2px solid #e74c3c;
-                background-color: #e74c3c;
-                border-radius: 3px;
-            }
-        """)
-        self.debug_checkbox.stateChanged.connect(self.toggle_debug_mode)
-        debug_layout.addWidget(self.debug_checkbox)
-        
-        debug_info = QLabel("☑ Bật: Xem ngưỡng & contour\n☐ Tắt: Video bình thường")
-        debug_info.setWordWrap(True)
-        debug_info.setFont(QFont("Arial", 8))
-        debug_info.setStyleSheet("color: #7f8c8d; padding: 5px;")
-        debug_layout.addWidget(debug_info)
-        
-        self.debug_group.setLayout(debug_layout)
-        control_layout.addWidget(self.debug_group)
         
         # Start button
         self.start_btn = QPushButton("▶️ Bắt Đầu Đếm")
@@ -1142,57 +1043,6 @@ class FishCountingApp(QMainWindow):
         print(f"[INFO] Lật dọc (trên/dưới): {flip_text}")
         # Preview sẽ tự động cập nhật ở frame tiếp theo
     
-    def toggle_debug_mode(self, state):
-        """Toggle chế độ debug xem threshold/contour"""
-        from PyQt6.QtCore import Qt
-        self.debug_mode = (state == Qt.CheckState.Checked.value)
-        mode_text = "DEBUG (Threshold/Contour)" if self.debug_mode else "NORMAL (Video màu)"
-        print(f"[INFO] Chế độ hiển thị: {mode_text}")
-        # Chỉ áp dụng khi đang chạy video processing, không ảnh hưởng preview
-    
-    def toggle_save_output(self, state):
-        """Bật/tắt lưu output"""
-        from PyQt6.QtCore import Qt
-        self.save_output = (state == Qt.CheckState.Checked.value)
-        self.select_output_btn.setEnabled(self.save_output)
-        if self.save_output and self.output_path is None:
-            # Tự động đề xuất tên file output
-            if self.video_path and not self.is_using_camera:
-                base_name = os.path.splitext(os.path.basename(self.video_path))[0]
-                suggested_name = f"{base_name}_output.mp4"
-                output_dir = os.path.dirname(self.video_path)
-                self.output_path = os.path.join(output_dir, suggested_name)
-                self.output_path_label.setText(f"📁 {os.path.basename(self.output_path)}")
-                print(f"[INFO] Đề xuất đường dẫn output: {self.output_path}")
-        print(f"[INFO] Lưu output: {'BẬT' if self.save_output else 'TẮT'}")
-    
-    def select_output_path(self):
-        """Chọn đường dẫn lưu output"""
-        # Đề xuất tên mặc định
-        default_name = "output.mp4"
-        if self.video_path and not self.is_using_camera:
-            base_name = os.path.splitext(os.path.basename(self.video_path))[0]
-            default_name = f"{base_name}_output.mp4"
-            default_dir = os.path.dirname(self.video_path)
-            default_path = os.path.join(default_dir, default_name)
-        else:
-            default_path = default_name
-        
-        file_path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Chọn Nơi Lưu Video Output",
-            default_path,
-            "Video Files (*.mp4 *.avi);;All Files (*)"
-        )
-        
-        if file_path:
-            # Đảm bảo có extension
-            if not file_path.lower().endswith(('.mp4', '.avi')):
-                file_path += '.mp4'
-            self.output_path = file_path
-            self.output_path_label.setText(f"📁 {os.path.basename(file_path)}")
-            print(f"[INFO] Đường dẫn output: {file_path}")
-        
     def select_video(self):
         """Chọn file video"""
         file_path, _ = QFileDialog.getOpenFileName(
@@ -1208,7 +1058,6 @@ class FishCountingApp(QMainWindow):
             self.rotate_camera = False  # Tắt xoay cho video file
             self.rotation_group.setVisible(False)  # Ẩn nút xoay cho video file (chỉ dành cho camera)
             self.flip_group.setVisible(True)  # Hiện nút lật cho video file
-            self.save_output_group.setVisible(True)  # Hiện nhóm lưu output
             self.start_btn.setEnabled(True)
             self.source_label.setText(f"📁 {os.path.basename(file_path)}")
             self.video_label.setText(f"Video đã chọn:\n{os.path.basename(file_path)}\n\nNhấn 'Bắt Đầu Đếm'")
@@ -1267,7 +1116,6 @@ class FishCountingApp(QMainWindow):
         self.rotate_camera = True  # Bật xoay frame 90° cho camera ngoài
         self.rotation_group.setVisible(True)  # Hiện nút xoay cho camera
         self.flip_group.setVisible(True)  # Hiện nút lật cho camera
-        self.save_output_group.setVisible(False)  # Ẩn nhóm lưu output cho camera
         self.start_btn.setEnabled(True)
         # Hiển thị đúng số camera
         self.source_label.setText(f"📷 Camera {self.camera_index}")
@@ -1355,25 +1203,36 @@ class FishCountingApp(QMainWindow):
         self.start_btn.setEnabled(False)
         self.select_video_btn.setEnabled(False)
         self.webcam_btn.setEnabled(False)
-        self.fish_size_combo.setEnabled(False)
+        self.config_combo.setEnabled(False)  # Disable config combo
         self.line_position_combo.setEnabled(False)  # Disable line position combo
         self.stop_btn.setEnabled(True)
         
-        # Get fish size and line position
-        fish_size = self.fish_size_combo.currentData()
+        # Load config module từ dropdown
+        config_name = self.config_combo.currentData()
+        try:
+            config_module = importlib.import_module(f"modules.{config_name}")
+            print(f"[INFO] Đã load config: {config_name}")
+        except Exception as e:
+            QMessageBox.critical(self, "Lỗi", f"Không thể load config {config_name}: {str(e)}")
+            # Re-enable buttons
+            self.start_btn.setEnabled(True)
+            self.select_video_btn.setEnabled(True)
+            self.webcam_btn.setEnabled(True)
+            self.config_combo.setEnabled(True)
+            self.line_position_combo.setEnabled(True)
+            self.stop_btn.setEnabled(False)
+            return
+        
         line_position = self.line_position_combo.currentData()
         
-        # Create and start thread
+        # Create and start thread với config module
         self.video_thread = VideoProcessThread(
             self.video_path, 
-            fish_size, 
+            config_module,  # Truyền config module thay vì fish_size
             self.rotate_camera, 
             self.camera_rotation, 
             self.flip_horizontal,
             self.flip_vertical,
-            self.save_output,
-            self.output_path,
-            self.debug_mode,
             line_position
         )
         self.video_thread.frame_ready.connect(self.update_frame)
@@ -1382,7 +1241,7 @@ class FishCountingApp(QMainWindow):
         self.video_thread.start()
         
         line_pos_text = "Dưới cùng" if line_position == "bottom" else "Bên phải"
-        print(f"[INFO] Bắt đầu xử lý video - Kích thước: {fish_size} - Vạch đếm: {line_pos_text}")
+        print(f"[INFO] Bắt đầu xử lý video - Config: {config_name} - Vạch đếm: {line_pos_text}")
     
     def stop_counting(self):
         """Dừng quá trình đếm"""
@@ -1395,7 +1254,7 @@ class FishCountingApp(QMainWindow):
         self.stop_btn.setEnabled(False)
         self.select_video_btn.setEnabled(True)
         self.webcam_btn.setEnabled(True)
-        self.fish_size_combo.setEnabled(True)
+        self.config_combo.setEnabled(True)  # Re-enable config combo
         self.line_position_combo.setEnabled(True)  # Re-enable line position combo
         
         # Reset count label
@@ -1442,7 +1301,7 @@ class FishCountingApp(QMainWindow):
         self.start_btn.setEnabled(True)
         self.select_video_btn.setEnabled(True)
         self.webcam_btn.setEnabled(True)
-        self.fish_size_combo.setEnabled(True)
+        self.config_combo.setEnabled(True)
         self.line_position_combo.setEnabled(True)  # Re-enable line position combo
         
         # Tạo custom message box đẹp hơn
@@ -1451,7 +1310,7 @@ class FishCountingApp(QMainWindow):
         msg_box.setIcon(QMessageBox.Icon.NoIcon)  # Bỏ icon để không có khoảng trắng
         
         # Tạo nội dung với HTML để format đẹp hơn
-        fish_type = self.fish_size_combo.currentText()
+        fish_type = self.config_combo.currentText()
         source_name = f"Camera {self.video_path}" if self.is_using_camera else os.path.basename(str(self.video_path))
         content = f"""
         <div style='text-align: center; padding: 20px;'>
@@ -1518,7 +1377,8 @@ class FishCountingApp(QMainWindow):
         """Xử lý lỗi"""
         self.start_btn.setEnabled(True)
         self.select_video_btn.setEnabled(True)
-        self.fish_size_combo.setEnabled(True)
+        self.config_combo.setEnabled(True)
+        self.line_position_combo.setEnabled(True)
         self.stop_btn.setEnabled(False)
         
         QMessageBox.critical(self, "Lỗi", error_msg)
