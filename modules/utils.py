@@ -163,27 +163,36 @@ def create_info_panel(width, height, vid_name="Camera", fps=0, frame_count=0):
     return panel
 
 
-def draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count):
+def draw_visualization(vis, tracks, dets, DET_START, EXIT_LINE, w, h, total_count, line_position='bottom'):
     """
     Vẽ visualization lên frame - HIỂN THỊ KHUNG DETECT CÁ VÀ VẠCH ĐẾM
     Args:
         vis: frame để vẽ
         tracks: dict của tracks
         dets: list của detections
-        DET_TOP_Y: vị trí vạch top detection
-        EXIT_Y: vị trí vạch exit (vạch đếm - nằm ngang)
+        DET_START: vị trí vạch top detection (Y) hoặc left detection (X)
+        EXIT_LINE: vị trí vạch exit (Y cho bottom, X cho right)
         w: chiều rộng frame
         h: chiều cao frame
         total_count: số lượng đã đếm
+        line_position: 'bottom' (vạch ngang) hoặc 'right' (vạch dọc)
     """
-    # ✅ VẼ VẠCH ĐẾM (EXIT LINE) - Vạch NGANG màu đỏ rõ ràng
-    # Vẽ vạch đứt nét để dễ nhìn
+    # ✅ VẼ VẠCH ĐẾM (EXIT LINE)
     dash_length = 20
     gap_length = 10
-    x = 0
-    while x < w:
-        cv2.line(vis, (x, EXIT_Y), (min(x + dash_length, w), EXIT_Y), (0, 0, 255), 3)
-        x += dash_length + gap_length
+    
+    if line_position == 'right':
+        # Vẽ vạch DỌC bên phải
+        y = 0
+        while y < h:
+            cv2.line(vis, (EXIT_LINE, y), (EXIT_LINE, min(y + dash_length, h)), (0, 0, 255), 3)
+            y += dash_length + gap_length
+    else:
+        # Vẽ vạch NGANG dưới cùng (mặc định)
+        x = 0
+        while x < w:
+            cv2.line(vis, (x, EXIT_LINE), (min(x + dash_length, w), EXIT_LINE), (0, 0, 255), 3)
+            x += dash_length + gap_length
     
     # ✅ Vẽ detections (khung mỏng màu vàng nhạt)
     for det in dets:
@@ -204,9 +213,13 @@ def draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count):
         cx = int(bx + bw / 2)
         cy = int(by + bh / 2)
         
-        # Kiểm tra xem cá đã qua vạch đếm chưa (đã được đếm)
-        # Cá được coi là "đã đếm" nếu centroid vượt qua EXIT_Y (đi xuống)
-        is_counted = cy >= EXIT_Y
+        # Kiểm tra xem cá đã qua vạch đếm chưa
+        if line_position == 'right':
+            # Vạch dọc bên phải - kiểm tra X
+            is_counted = cx >= EXIT_LINE
+        else:
+            # Vạch ngang dưới cùng - kiểm tra Y (mặc định)
+            is_counted = cy >= EXIT_LINE
         
         # Chọn màu: XANH LÁ nếu đã đếm, XANH DƯƠNG nếu chưa đếm
         if is_counted:
@@ -238,5 +251,37 @@ def draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count):
         # Text ID
         cv2.putText(vis, label_text, (bx + 5, by - 10), 
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, label_color, 2)
+    
+    # ✅ HIỂN THỊ SỐ ĐẾM TỔNG Ở GÓC TRÊN TRÁI VIDEO (nhỏ gọn)
+    count_text = f"Count: {total_count}"
+    
+    # Tính kích thước text
+    font_scale = 0.6
+    thickness = 2
+    text_size = cv2.getTextSize(count_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)[0]
+    
+    # Vị trí góc trên trái
+    margin = 10
+    text_x = margin + 5
+    text_y = margin + text_size[1] + 5
+    
+    # Vẽ nền cho text (hình chữ nhật với padding)
+    padding = 8
+    bg_x1 = margin
+    bg_y1 = margin
+    bg_x2 = margin + text_size[0] + padding * 2
+    bg_y2 = margin + text_size[1] + padding * 2
+    
+    # Nền đen với độ trong suốt
+    overlay = vis.copy()
+    cv2.rectangle(overlay, (bg_x1, bg_y1), (bg_x2, bg_y2), (0, 0, 0), -1)
+    cv2.addWeighted(overlay, 0.7, vis, 0.3, 0, vis)
+    
+    # Viền màu xanh lá
+    cv2.rectangle(vis, (bg_x1, bg_y1), (bg_x2, bg_y2), (0, 255, 0), 2)
+    
+    # Text số đếm màu xanh lá sáng
+    cv2.putText(vis, count_text, (text_x, text_y), 
+                cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 255, 0), thickness)
     
     return vis

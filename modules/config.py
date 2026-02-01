@@ -45,10 +45,13 @@ MIN_TRACK_AGE = 2
 # ---------------- EXIT/COUNTING CONFIG ----------------
 EXIT_MARGIN = 50
 BOTTOM_EXIT_RATIO = 0.85  # Vạch đếm ở 85% chiều cao (gần đáy)
+RIGHT_EXIT_RATIO = 0.85   # Vạch đếm ở 85% chiều rộng (gần bên phải)
 TOP_DET_RATIO = 0.05      # Vùng phát hiện từ 5% từ trên
+LEFT_DET_RATIO = 0.05     # Vùng phát hiện từ 5% từ bên trái (cho vạch bên phải)
 DOWNWARD_MIN_TRAVEL = 3   # Cá phải di chuyển xuống ít nhất 3 pixel
 RECENT_EXIT_TTL = 15
 RECENT_EXIT_DIST = 20
+LINE_POSITION = 'bottom'  # 'bottom': vạch ngang ở dưới, 'right': vạch dọc bên phải
 
 # ---------------- FAST LOST CONFIG ----------------
 FAST_LOST_MISSED = 1

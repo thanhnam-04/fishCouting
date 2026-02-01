@@ -212,9 +212,11 @@ def update_unmatched_tracks(tracks, track_ids, unmatched_t):
             tracks[tid]['missed'] += 1
 
 
-def handle_fast_lost_tracks(tracks, EXIT_Y, frame_idx, recent_exits, vid_basename):
+def handle_fast_lost_tracks(tracks, EXIT_LINE, frame_idx, recent_exits, vid_basename, direction='vertical'):
     """
     Xử lý fast-lost tracks (tracks bị lost nhanh gần exit)
+    Args:
+        direction: 'vertical' (EXIT_LINE = EXIT_Y) hoặc 'horizontal' (EXIT_LINE = EXIT_X)
     Returns: (to_count, recent_exits_updated)
     """
     to_fast_lost = []
@@ -227,34 +229,59 @@ def handle_fast_lost_tracks(tracks, EXIT_Y, frame_idx, recent_exits, vid_basenam
         pred_cy = float(st[1])
         vx = float(st[2])
         vy = float(st[3])
-        bh_box = t['bbox'][3] if 'bbox' in t and t.get('bbox') is not None else 20
-        bottom_edge_pred = pred_cy + bh_box / 2.0
         
-        # Kiểm tra: missed, age, v_y (di chuyển xuống), và gần bottom edge
-        if (missed >= FAST_LOST_MISSED and 
-            age >= MIN_TRACK_AGE and 
-            vy >= TRACK_SPEED_THRESHOLD and 
-            bottom_edge_pred >= (EXIT_Y - FAST_LOST_RIGHT_MARGIN)):
+        if direction == 'horizontal':
+            # Vạch dọc bên phải - kiểm tra di chuyển sang phải
+            bw_box = t['bbox'][2] if 'bbox' in t and t.get('bbox') is not None else 20
+            right_edge_pred = pred_cx + bw_box / 2.0
             
-            cx_hist = t['centroid'][0] if t.get('centroid') is not None else pred_cx
-            cy_hist = t['centroid'][1] if t.get('centroid') is not None else pred_cy
+            # Kiểm tra: missed, age, vx (di chuyển sang phải), và gần right edge
+            if (missed >= FAST_LOST_MISSED and 
+                age >= MIN_TRACK_AGE and 
+                vx >= TRACK_SPEED_THRESHOLD and 
+                right_edge_pred >= (EXIT_LINE - FAST_LOST_RIGHT_MARGIN)):
+                
+                cx_hist = t['centroid'][0] if t.get('centroid') is not None else pred_cx
+                cy_hist = t['centroid'][1] if t.get('centroid') is not None else pred_cy
+                
+                # Kiểm tra duplicate
+                duplicate = False
+                for re in recent_exits:
+                    if frame_idx - re['frame'] > RECENT_EXIT_TTL:
+                        continue
+                    dist = sqrt((cx_hist - re['cx']) ** 2 + (cy_hist - re['cy']) ** 2)
+                    if dist <= RECENT_EXIT_DIST:
+                        duplicate = True
+                        break
+                
+                if not duplicate:
+                    to_fast_lost.append((tid, cx_hist, cy_hist, pred_cx))
+        else:
+            # Vạch ngang dưới cùng - kiểm tra di chuyển xuống (mặc định)
+            bh_box = t['bbox'][3] if 'bbox' in t and t.get('bbox') is not None else 20
+            bottom_edge_pred = pred_cy + bh_box / 2.0
             
-            # Kiểm tra duplicate
-            duplicate = False
-            for re in recent_exits:
-                if frame_idx - re['frame'] > RECENT_EXIT_TTL:
-                    continue
-                dist = sqrt((cx_hist - re['cx']) ** 2 + (cy_hist - re['cy']) ** 2)
-                if dist <= RECENT_EXIT_DIST:
-                    duplicate = True
-                    break
-            
-            if duplicate:
-                if VERBOSE:
-                    print(f"[FAST_LOST_SKIP_DUPLICATE] tid={tid} skip")
-                continue
-            
-            to_fast_lost.append((tid, cx_hist, cy_hist, pred_cx))
+            # Kiểm tra: missed, age, v_y (di chuyển xuống), và gần bottom edge
+            if (missed >= FAST_LOST_MISSED and 
+                age >= MIN_TRACK_AGE and 
+                vy >= TRACK_SPEED_THRESHOLD and 
+                bottom_edge_pred >= (EXIT_LINE - FAST_LOST_RIGHT_MARGIN)):
+                
+                cx_hist = t['centroid'][0] if t.get('centroid') is not None else pred_cx
+                cy_hist = t['centroid'][1] if t.get('centroid') is not None else pred_cy
+                
+                # Kiểm tra duplicate
+                duplicate = False
+                for re in recent_exits:
+                    if frame_idx - re['frame'] > RECENT_EXIT_TTL:
+                        continue
+                    dist = sqrt((cx_hist - re['cx']) ** 2 + (cy_hist - re['cy']) ** 2)
+                    if dist <= RECENT_EXIT_DIST:
+                        duplicate = True
+                        break
+                
+                if not duplicate:
+                    to_fast_lost.append((tid, cx_hist, cy_hist, pred_cx))
     
     # Process fast-lost tracks
     counted_tracks = []
@@ -266,15 +293,14 @@ def handle_fast_lost_tracks(tracks, EXIT_Y, frame_idx, recent_exits, vid_basenam
         recent_exits.append({'cx': float(cx_hist), 'cy': float(cy_hist), 'frame': frame_idx})
         
         if VERBOSE:
-            print(f"[FAST_LOST_COUNT] vid={vid_basename} frame={frame_idx} id={tid} pred_cy={pred_cy:.1f}")
+            direction_text = "right" if direction == 'horizontal' else "bottom"
+            print(f"[FAST_LOST_COUNT_{direction_text.upper()}] vid={vid_basename} frame={frame_idx} id={tid}")
         
         print({
             'frame': frame_idx,
             'id': tid,
-            'pred_cy': pred_cy,
-            'prev_cy': t.get('prev_cy', ''),
             'bbox': str(t['bbox']),
-            'reason': 'fast_lost'
+            'reason': f'fast_lost_{direction}'
         })
         
         counted_tracks.append(tid)
@@ -287,18 +313,29 @@ def handle_fast_lost_tracks(tracks, EXIT_Y, frame_idx, recent_exits, vid_basenam
     return counted_tracks, recent_exits
 
 
-def handle_bottom_edge_exit(tracks, EXIT_Y, EXIT_MARGIN, frame_idx, recent_exits, vid_basename):
+def handle_bottom_edge_exit(tracks, EXIT_LINE, EXIT_MARGIN, frame_idx, recent_exits, vid_basename, direction='vertical'):
     """
-    Xử lý tracks đã đến bottom edge (immediate count & delete)
+    Xử lý tracks đã đến bottom/right edge (immediate count & delete)
+    Args:
+        direction: 'vertical' (EXIT_LINE = EXIT_Y) hoặc 'horizontal' (EXIT_LINE = EXIT_X)
     Returns: (counted_tracks, recent_exits_updated)
     """
     counted_tracks = []
     
     for tid, t in list(tracks.items()):
         bx, by, bw_box, bh_box = t['bbox']
-        bottom_edge = float(by + bh_box)
         
-        if bottom_edge >= (EXIT_Y - EXIT_MARGIN) and t.get('age', 0) >= MIN_TRACK_AGE:
+        # Kiểm tra cạnh gần vạch đếm
+        if direction == 'horizontal':
+            # Vạch dọc bên phải - kiểm tra cạnh phải
+            right_edge = float(bx + bw_box)
+            near_exit = right_edge >= (EXIT_LINE - EXIT_MARGIN) and t.get('age', 0) >= MIN_TRACK_AGE
+        else:
+            # Vạch ngang dưới cùng - kiểm tra cạnh dưới (mặc định)
+            bottom_edge = float(by + bh_box)
+            near_exit = bottom_edge >= (EXIT_LINE - EXIT_MARGIN) and t.get('age', 0) >= MIN_TRACK_AGE
+        
+        if near_exit:
             cx_hist = t['centroid'][0] if t.get('centroid') is not None else (
                 t['history'][-1][0] if len(t['history']) > 0 else None
             )
@@ -316,19 +353,26 @@ def handle_bottom_edge_exit(tracks, EXIT_Y, EXIT_MARGIN, frame_idx, recent_exits
             pred_cy = float(st[1])
             prev_cy = t.get('prev_cy', None)
             
+            direction_text = "right_edge" if direction == 'horizontal' else "bottom_edge"
+            
             print({
                 'frame': frame_idx,
                 'id': tid,
                 'pred_cy': pred_cy,
                 'prev_cy': prev_cy if prev_cy is not None else '',
                 'bbox': str(t['bbox']),
-                'reason': 'bottom_edge'
+                'reason': direction_text
             })
             
             counted_tracks.append(tid)
             
             if VERBOSE:
-                print(f"[EXIT_IMMEDIATE] vid={vid_basename} frame={frame_idx} id={tid} bottom_edge={bottom_edge:.1f} EXIT_Y={EXIT_Y}")
+                if direction == 'horizontal':
+                    right_edge = float(bx + bw_box)
+                    print(f"[EXIT_IMMEDIATE] vid={vid_basename} frame={frame_idx} id={tid} right_edge={right_edge:.1f} EXIT_X={EXIT_LINE}")
+                else:
+                    bottom_edge = float(by + bh_box)
+                    print(f"[EXIT_IMMEDIATE] vid={vid_basename} frame={frame_idx} id={tid} bottom_edge={bottom_edge:.1f} EXIT_Y={EXIT_LINE}")
             
             if tid in tracks:
                 del tracks[tid]

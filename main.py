@@ -38,7 +38,7 @@ class VideoProcessThread(QThread):
     finished = pyqtSignal(int)  # total_count
     error = pyqtSignal(str)  # error message
     
-    def __init__(self, video_path, fish_size, rotate_camera=False, camera_rotation=0, flip_horizontal=False, flip_vertical=False, save_output=False, output_path=None, debug_mode=False):
+    def __init__(self, video_path, fish_size, rotate_camera=False, camera_rotation=0, flip_horizontal=False, flip_vertical=False, save_output=False, output_path=None, debug_mode=False, line_position='bottom'):
         super().__init__()
         self.video_path = video_path
         self.fish_size = fish_size
@@ -50,6 +50,7 @@ class VideoProcessThread(QThread):
         self.save_output = save_output  # Có lưu output không
         self.output_path = output_path  # Đường dẫn file output
         self.debug_mode = debug_mode  # Chế độ xem threshold/contour
+        self.line_position = line_position  # 'bottom' hoặc 'right'
         
     def run(self):
         """Chạy video processing"""
@@ -140,9 +141,26 @@ class VideoProcessThread(QThread):
             h0, w0 = f0.shape[:2]
             w = int(w0 * config.SCALE)
             h = int(h0 * config.SCALE)
-            DET_TOP_Y = int(h * config.TOP_DET_RATIO)
-            EXIT_Y = int(h * config.BOTTOM_EXIT_RATIO)
-            DET_BOTTOM_Y = EXIT_Y
+            
+            # Cài đặt vạch đếm dựa trên vị trí (bottom hoặc right)
+            if self.line_position == 'right':
+                # Vạch dọc bên phải
+                DET_LEFT_X = int(w * config.LEFT_DET_RATIO)
+                EXIT_X = int(w * config.RIGHT_EXIT_RATIO)
+                DET_RIGHT_X = EXIT_X
+                # Không dùng top/bottom cho vạch dọc
+                DET_TOP_Y = 0
+                DET_BOTTOM_Y = h
+                EXIT_Y = None  # Không dùng cho vạch dọc
+            else:
+                # Vạch ngang dưới cùng (mặc định)
+                DET_TOP_Y = int(h * config.TOP_DET_RATIO)
+                EXIT_Y = int(h * config.BOTTOM_EXIT_RATIO)
+                DET_BOTTOM_Y = EXIT_Y
+                # Không dùng left/right cho vạch ngang
+                DET_LEFT_X = 0
+                DET_RIGHT_X = w
+                EXIT_X = None  # Không dùng cho vạch ngang
             
             # Reset states
             bg_state = {'bg': None}
@@ -234,10 +252,18 @@ class VideoProcessThread(QThread):
                 
                 # Detection
                 if frame_idx % config.DETECT_EVERY == 0:
-                    dets, combined_mask, _, _ = find_detections(
-                        frame, gray, prev_gray, prev2_gray, 
-                        DET_TOP_Y, DET_BOTTOM_Y, bg_state
-                    )
+                    if self.line_position == 'right':
+                        # Detect cho vạch dọc bên phải
+                        dets, combined_mask, _, _ = find_detections(
+                            frame, gray, prev_gray, prev2_gray, 
+                            DET_LEFT_X, DET_RIGHT_X, bg_state, direction='horizontal'
+                        )
+                    else:
+                        # Detect cho vạch ngang dưới cùng
+                        dets, combined_mask, _, _ = find_detections(
+                            frame, gray, prev_gray, prev2_gray, 
+                            DET_TOP_Y, DET_BOTTOM_Y, bg_state
+                        )
                 
                 # Build motion boxes
                 mboxes = []
@@ -281,9 +307,14 @@ class VideoProcessThread(QThread):
                     update_unmatched_tracks(tracks, track_ids, unmatched_t)
                     
                     # FAST-LOST handling
-                    counted_fast_lost, recent_exits = handle_fast_lost_tracks(
-                        tracks, EXIT_Y, frame_idx, recent_exits, vid_basename
-                    )
+                    if self.line_position == 'right':
+                        counted_fast_lost, recent_exits = handle_fast_lost_tracks(
+                            tracks, EXIT_X, frame_idx, recent_exits, vid_basename, direction='horizontal'
+                        )
+                    else:
+                        counted_fast_lost, recent_exits = handle_fast_lost_tracks(
+                            tracks, EXIT_Y, frame_idx, recent_exits, vid_basename
+                        )
                     total_count += len(counted_fast_lost)
                     
                     # Unmatched detections -> new tracks
@@ -293,10 +324,16 @@ class VideoProcessThread(QThread):
                         det = dets[j]
                         bx, by, bw_box, bh_box = det['bbox']
                         cx, cy = det['centroid']
-                        bottom_edge_det = by + bh_box
                         
-                        if bottom_edge_det >= (EXIT_Y - config.EXIT_MARGIN):
-                            continue
+                        # Kiểm tra cạnh gần vạch đếm
+                        if self.line_position == 'right':
+                            right_edge_det = bx + bw_box
+                            if right_edge_det >= (EXIT_X - config.EXIT_MARGIN):
+                                continue
+                        else:
+                            bottom_edge_det = by + bh_box
+                            if bottom_edge_det >= (EXIT_Y - config.EXIT_MARGIN):
+                                continue
                         
                         skip_due_recent_exit = False
                         for re in recent_exits:
@@ -319,10 +356,16 @@ class VideoProcessThread(QThread):
                         for det in dets:
                             bx, by, bw_box, bh_box = det['bbox']
                             cx, cy = det['centroid']
-                            bottom_edge_det = by + bh_box
                             
-                            if bottom_edge_det >= (EXIT_Y - config.EXIT_MARGIN):
-                                continue
+                            # Kiểm tra cạnh gần vạch đếm
+                            if self.line_position == 'right':
+                                right_edge_det = bx + bw_box
+                                if right_edge_det >= (EXIT_X - config.EXIT_MARGIN):
+                                    continue
+                            else:
+                                bottom_edge_det = by + bh_box
+                                if bottom_edge_det >= (EXIT_Y - config.EXIT_MARGIN):
+                                    continue
                             
                             skip_due_recent_exit = False
                             for re in recent_exits:
@@ -339,11 +382,16 @@ class VideoProcessThread(QThread):
                             tracks[next_id] = create_new_track(next_id, det)
                             next_id += 1
                 
-                # CHECK BOTTOM-EDGE ENTRY
-                counted_bottom_edge, recent_exits = handle_bottom_edge_exit(
-                    tracks, EXIT_Y, config.EXIT_MARGIN, frame_idx, recent_exits, vid_basename
-                )
-                total_count += len(counted_bottom_edge)
+                # CHECK BOTTOM-EDGE or RIGHT-EDGE ENTRY
+                if self.line_position == 'right':
+                    counted_edge, recent_exits = handle_bottom_edge_exit(
+                        tracks, EXIT_X, config.EXIT_MARGIN, frame_idx, recent_exits, vid_basename, direction='horizontal'
+                    )
+                else:
+                    counted_edge, recent_exits = handle_bottom_edge_exit(
+                        tracks, EXIT_Y, config.EXIT_MARGIN, frame_idx, recent_exits, vid_basename
+                    )
+                total_count += len(counted_edge)
                 
                 # Remove stale tracks
                 remove_stale_tracks(tracks)
@@ -367,8 +415,12 @@ class VideoProcessThread(QThread):
                         cv2.circle(vis, (int(cx), int(cy)), 3, (0, 0, 255), -1)
                     
                     # Vẽ vạch detection zone
-                    cv2.line(vis, (0, DET_TOP_Y), (w, DET_TOP_Y), (255, 0, 0), 2)
-                    cv2.line(vis, (0, EXIT_Y), (w, EXIT_Y), (0, 0, 255), 2)
+                    if self.line_position == 'right':
+                        cv2.line(vis, (DET_LEFT_X, 0), (DET_LEFT_X, h), (255, 0, 0), 2)
+                        cv2.line(vis, (EXIT_X, 0), (EXIT_X, h), (0, 0, 255), 2)
+                    else:
+                        cv2.line(vis, (0, DET_TOP_Y), (w, DET_TOP_Y), (255, 0, 0), 2)
+                        cv2.line(vis, (0, EXIT_Y), (w, EXIT_Y), (0, 0, 255), 2)
                     
                     # Chỉ hiển thị Count
                     cv2.putText(vis, f"Count: {total_count}", (10, 30),
@@ -376,7 +428,10 @@ class VideoProcessThread(QThread):
                 else:
                     # Chế độ NORMAL: Hiển thị video màu với tracking
                     vis = frame.copy()
-                    vis = draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count)
+                    if self.line_position == 'right':
+                        vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, w, h, total_count, line_position='right')
+                    else:
+                        vis = draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count, line_position='bottom')
                 
                 # Tự động lưu frame ảnh theo interval (chỉ cho video file)
                 if frames_dir is not None and frame_idx % config.SAVE_FRAME_INTERVAL == 0:
@@ -696,6 +751,78 @@ class FishCountingApp(QMainWindow):
         
         fish_size_group.setLayout(fish_size_layout)
         control_layout.addWidget(fish_size_group)
+        
+        # Line position selection (Vị trí vạch đếm)
+        line_pos_group = QGroupBox("📏 Vị Trí Vạch Đếm")
+        line_pos_group.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        line_pos_layout = QVBoxLayout()
+        
+        self.line_position_combo = QComboBox()
+        self.line_position_combo.addItem("⬇️ Vạch Ngang (Dưới cùng)", "bottom")
+        self.line_position_combo.addItem("➡️ Vạch Dọc (Bên phải)", "right")
+        self.line_position_combo.setFont(QFont("Arial", 9))
+        self.line_position_combo.setMinimumHeight(35)
+        self.line_position_combo.setStyleSheet("""
+            QComboBox {
+                background-color: white;
+                color: black;
+                border: 2px solid #bdc3c7;
+                border-radius: 5px;
+                padding: 5px;
+                padding-left: 10px;
+            }
+            QComboBox:hover {
+                border: 2px solid #3498db;
+                background-color: #f8f9fa;
+            }
+            QComboBox:on {
+                background-color: white;
+                color: black;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 30px;
+            }
+            QComboBox::down-arrow {
+                image: none;
+                border-left: 5px solid transparent;
+                border-right: 5px solid transparent;
+                border-top: 5px solid #333;
+                width: 0;
+                height: 0;
+            }
+            QComboBox QAbstractItemView {
+                background-color: white;
+                color: black;
+                selection-background-color: #e3f2fd;
+                selection-color: black;
+                border: 1px solid #bdc3c7;
+                outline: none;
+            }
+            QComboBox QAbstractItemView::item {
+                padding: 8px;
+                color: black;
+            }
+            QComboBox QAbstractItemView::item:hover {
+                background-color: #e3f2fd;
+                color: black;
+            }
+            QComboBox QAbstractItemView::item:selected {
+                background-color: #bbdefb;
+                color: black;
+            }
+        """)
+        line_pos_layout.addWidget(self.line_position_combo)
+        
+        # Info label
+        line_pos_info = QLabel("⬇️ Dưới: Đếm cá đi xuống\n➡️ Phải: Đếm cá đi sang phải")
+        line_pos_info.setWordWrap(True)
+        line_pos_info.setFont(QFont("Arial", 8))
+        line_pos_info.setStyleSheet("color: #7f8c8d; padding: 5px;")
+        line_pos_layout.addWidget(line_pos_info)
+        
+        line_pos_group.setLayout(line_pos_layout)
+        control_layout.addWidget(line_pos_group)
         
         # Save output group (chỉ hiện khi chọn file video)
         self.save_output_group = QGroupBox("💾 Lưu Video Output")
@@ -1229,10 +1356,12 @@ class FishCountingApp(QMainWindow):
         self.select_video_btn.setEnabled(False)
         self.webcam_btn.setEnabled(False)
         self.fish_size_combo.setEnabled(False)
+        self.line_position_combo.setEnabled(False)  # Disable line position combo
         self.stop_btn.setEnabled(True)
         
-        # Get fish size
+        # Get fish size and line position
         fish_size = self.fish_size_combo.currentData()
+        line_position = self.line_position_combo.currentData()
         
         # Create and start thread
         self.video_thread = VideoProcessThread(
@@ -1244,14 +1373,16 @@ class FishCountingApp(QMainWindow):
             self.flip_vertical,
             self.save_output,
             self.output_path,
-            self.debug_mode
+            self.debug_mode,
+            line_position
         )
         self.video_thread.frame_ready.connect(self.update_frame)
         self.video_thread.finished.connect(self.video_finished)
         self.video_thread.error.connect(self.video_error)
         self.video_thread.start()
         
-        print(f"[INFO] Bắt đầu xử lý video với kích thước: {fish_size}")
+        line_pos_text = "Dưới cùng" if line_position == "bottom" else "Bên phải"
+        print(f"[INFO] Bắt đầu xử lý video - Kích thước: {fish_size} - Vạch đếm: {line_pos_text}")
     
     def stop_counting(self):
         """Dừng quá trình đếm"""
@@ -1265,6 +1396,7 @@ class FishCountingApp(QMainWindow):
         self.select_video_btn.setEnabled(True)
         self.webcam_btn.setEnabled(True)
         self.fish_size_combo.setEnabled(True)
+        self.line_position_combo.setEnabled(True)  # Re-enable line position combo
         
         # Reset count label
         self.count_label.setText("0")
@@ -1311,6 +1443,7 @@ class FishCountingApp(QMainWindow):
         self.select_video_btn.setEnabled(True)
         self.webcam_btn.setEnabled(True)
         self.fish_size_combo.setEnabled(True)
+        self.line_position_combo.setEnabled(True)  # Re-enable line position combo
         
         # Tạo custom message box đẹp hơn
         msg_box = QMessageBox(self)
