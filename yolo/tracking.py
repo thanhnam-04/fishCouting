@@ -10,13 +10,13 @@ from scipy.optimize import linear_sum_assignment
 
 version = 480
 
-VIDEO_IN = "poc.mp4"
+VIDEO_IN = "C:\\Users\\ADMIN\\Downloads\\Video\\Resize52.mp4"
 WEIGHT_PATH = f"{version}.pt"
 VIDEO_OUT = "result.mp4"
 
 # YOLO config
 IMG_SIZE = version
-CONF_THRES = 0.75
+CONF_THRES = 0.6
 IOU_THRES = 0.5
 
 #CONFIG 2 
@@ -25,14 +25,14 @@ SCALE = 0.4
 DETECT_EVERY = 1
 MAX_AGE = 1
 EXIT_MARGIN = 50
-RIGHT_EXIT_RATIO = 0.99
-LEFT_DET_RATIO = 0.05
+RIGHT_EXIT_RATIO = 0.79
+LEFT_DET_RATIO = 0.3
 MIN_TRACK_AGE = 2
 RECENT_EXIT_TTL = 15
 RECENT_EXIT_DIST = 20
 VERBOSE = False
 SHOW_VIS = True
-SAVE_OUTPUT = False
+SAVE_OUTPUT = True
 
 FAST_LOST_MISSED = 1
 TRACK_SPEED_THRESHOLD = 1.0
@@ -166,13 +166,9 @@ cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
 
 while True:
     ret, frame_raw = cap.read()
+
     if not ret:
-        # Loop video infinitely
-        print("[INFO] Video ended, rewinding to start for infinite loop...")
-        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-        ret, frame_raw = cap.read()
-        if not ret:
-            break
+        break
     frame_idx += 1
     frame = cv2.resize(frame_raw, (w, h)) 
 
@@ -393,7 +389,7 @@ while True:
             cv2.circle(vis, (int(cx), int(cy)), 3, color, -1)
             cv2.putText(vis, f"{tid}", (int(cx)+5,int(cy)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color,1)
         
-        cv2.putText(vis, f"Count: {total_count}", (10,20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,0,0),2)
+        cv2.putText(vis, f"Count: {total_count}", (10,30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0,255,0),2)
 
         cv2.imshow('vis', vis)
 
