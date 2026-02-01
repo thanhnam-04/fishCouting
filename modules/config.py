@@ -24,7 +24,7 @@ SAVE_ORIGINAL_FRAME = False  # False: FULL SIZE + CÓ visualization (bbox, count
 CAMERA_FLIP = 0  # Đổi thành 1 hoặc -1 nếu cần
 
 # ---------------- DETECTION CONFIG ----------------
-COLOR_THRESH = 110
+COLOR_THRESH = 50
 MIN_AREA = 100
 MAX_AREA = 50000000
 DETECT_EVERY = 1
@@ -37,7 +37,7 @@ USE_OPTICAL_FLOW = False  # ✅ TẮT optical flow để tăng tốc
 RECENT_MOTION_FRAMES = 6
 
 # ---------------- TRACKING CONFIG ----------------
-MAX_AGE = 1
+MAX_AGE = 3
 GATING_DISTANCE = 100.0
 GATING_SPEED_SCALE = 3.0
 MIN_TRACK_AGE = 2

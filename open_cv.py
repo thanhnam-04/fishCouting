@@ -6,7 +6,7 @@ from collections import deque
 from math import sqrt
 
 # ---------------- GLOBAL CONFIG (có thể chỉnh) ----------------
-VIDEO_LIST = [r"C:\Users\ADMIN\Downloads\fish\poc2.mp4"] 
+VIDEO_LIST = [r"C:\Users\ADMIN\Downloads\Video\to_52_2.mp4"] 
 
 # VIDEO PROCESSING
 SCALE = 0.4                 # Tỷ lệ resize video (0.4 = 40% kích thước gốc) - giảm để xử lý nhanh hơn
@@ -14,8 +14,8 @@ SHOW_VIS = True             # Hiển thị visualization (True/False)
 VERBOSE = True              # In log chi tiết ra console (True/False)
 
 # DETECTION CONFIG
-COLOR_THRESH = 80           # Ngưỡng độ tối (V channel trong HSV). Tăng = nhạy hơn với vùng tối
-MIN_AREA = 100            # Diện tích tối thiểu (px²) để coi là cá. Giảm = phát hiện cá nhỏ hơn
+COLOR_THRESH = 40           # Ngưỡng độ tối (V channel trong HSV). Tăng = nhạy hơn với vùng tối
+MIN_AREA = 50            # Diện tích tối thiểu (px²) để coi là cá. Giảm = phát hiện cá nhỏ hơn
 MAX_AREA = 50000000         # Diện tích tối đa (px²) để loại bỏ vùng quá lớn
 DETECT_EVERY = 1            # Chạy detection mỗi N frames (1=mọi frame, 3=mỗi 3 frames). Tăng = nhanh hơn
 
@@ -30,9 +30,9 @@ GATING_SPEED_SCALE = 3.0    # Hệ số tăng gating theo tốc độ (track nha
 
 # EXIT/COUNTING CONFIG
 EXIT_MARGIN = 50             # Margin (px) từ EXIT_X để coi như đã exit. Giảm = đếm chính xác hơn
-RIGHT_EXIT_RATIO = 0.9      # Vị trí vạch đỏ (exit line) = 0.9 * chiều rộng frame
+RIGHT_EXIT_RATIO = 1      # Vị trí vạch đỏ (exit line) = 0.9 * chiều rộng frame
 LEFT_DET_RATIO = 0.05       # Chỉ detect khi centroid >= 0.05 * chiều rộng (bỏ qua vùng trái)
-MIN_TRACK_AGE = 2           # Track phải tồn tại >= N frames mới được đếm. Giảm = đếm sớm hơn
+MIN_TRACK_AGE = 1           # Track phải tồn tại >= N frames mới được đếm. Giảm = đếm sớm hơn
 RECENT_EXIT_TTL = 15        # Số frames để lưu recent_exits (tránh đếm trùng)
 RECENT_EXIT_DIST = 20       # Khoảng cách (px) centroid để coi là trùng với exit trước đó
 RIGHTWARD_MIN_TRAVEL = 3    # (Không dùng trong code hiện tại)
@@ -580,14 +580,21 @@ for vid_path in VIDEO_LIST:
                     label = f"{tid} (x2)"
                 cv2.putText(vis, label, (int(cx)+5,int(cy)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
             
-            cv2.putText(vis, f"Count(exit right): {total_count}", (10,20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,0,0),2)
+            cv2.putText(vis, f"Count: {total_count}", (10,20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,0),2)
+            
+            # Resize cửa sổ để dễ xem (giảm 70% kích thước)
+            display_scale = 0.7
+            display_w = int(w * display_scale)
+            display_h = int(h * display_scale)
+            vis_display = cv2.resize(vis, (display_w, display_h))
             
             # Hiển thị cửa sổ video gốc
-            cv2.imshow('vis', vis)
+            cv2.imshow('vis', vis_display)
             
             # *** THAY ĐỔI: Hiển thị cửa sổ mask ***
-            # Hiển thị ảnh mask (BGR) đã được cập nhật gần nhất
-            cv2.imshow('Combined Mask', last_combined_vis_bgr)
+            # Hiển thị ảnh mask (BGR) đã được cập nhật gần nhất (cũng resize nhỏ hơn)
+            mask_display = cv2.resize(last_combined_vis_bgr, (display_w, display_h))
+            cv2.imshow('Combined Mask', mask_display)
             # **************************************
 
             # LƯU nếu bật (chỉ lưu 'vis', không lưu mask)
