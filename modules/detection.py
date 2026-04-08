@@ -70,9 +70,12 @@ def get_color_mask(frame):
     return mask
 
 
-def find_detections(frame, gray, prev_gray_loc, prev2_gray_loc, DET_LEFT_X, DET_RIGHT_X, bg_state):
+def find_detections(frame, gray, prev_gray_loc, prev2_gray_loc, DET_START, DET_END, bg_state, direction='vertical'):
     """
     Tìm các detections trong frame
+    Args:
+        direction: 'vertical' (DET_START=DET_TOP_Y, DET_END=DET_BOTTOM_Y) hoặc 
+                   'horizontal' (DET_START=DET_LEFT_X, DET_END=DET_RIGHT_X)
     Returns: (dets, combined_vis, combined_motion_vis, flow_mask_vis)
     """
     h_f, w_f = frame.shape[:2]
@@ -109,9 +112,15 @@ def find_detections(frame, gray, prev_gray_loc, prev2_gray_loc, DET_LEFT_X, DET_
         cx = int(x + wc / 2)
         cy = int(y + hc / 2)
         
-        # Chỉ giữ detections trong vùng detection [DET_LEFT_X, DET_RIGHT_X]
-        if cx < DET_LEFT_X or cx > DET_RIGHT_X:
-            continue
+        # Lọc theo hướng vạch đếm
+        if direction == 'horizontal':
+            # Vạch dọc bên phải - lọc theo X
+            if cx < DET_START or cx > DET_END:
+                continue
+        else:
+            # Vạch ngang dưới cùng - lọc theo Y (mặc định)
+            if cy < DET_START or cy > DET_END:
+                continue
         
         x1, y1, x2, y2 = max(0, x), max(0, y), min(w_f, x + wc), min(h_f, y + hc)
         patch = vchan[y1:y2, x1:x2]

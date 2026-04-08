@@ -6,39 +6,51 @@ from collections import deque
 from math import sqrt
 
 # ---------------- GLOBAL CONFIG (có thể chỉnh) ----------------
-VIDEO_LIST = [r"C:\Users\ADMIN\Downloads\fish\poc2.mp4"] 
-SCALE = 0.4
-COLOR_THRESH = 80
-MIN_AREA = 500
-MAX_AREA = 50000000
-ALPHA_BG = 0.01
-MOTION_THRESH = 12
-DETECT_EVERY = 1
-MAX_AGE = 1
-GATING_DISTANCE = 100.0
-GATING_SPEED_SCALE = 3.0
-EXIT_MARGIN = 50
-RIGHT_EXIT_RATIO = 0.9  # vị trí vạch đỏ = 0.95 * chiều rộng
-LEFT_DET_RATIO = 0.05    # chỉ detect khi centroid >= 0.3 * width
-MIN_TRACK_AGE = 2        # track phải tồn tại >= frames mới được đếm
-RECENT_EXIT_TTL = 15     # frames để recent_exits còn hiệu lực
-RECENT_EXIT_DIST = 20    # px khoảng cách centroid để coi là trùng exit
-RIGHTWARD_MIN_TRAVEL = 3
-VERBOSE = True
-SHOW_VIS = True
+VIDEO_LIST = [r"C:\Users\ADMIN\Downloads\Video\to_52_2.mp4"] 
+
+# VIDEO PROCESSING
+SCALE = 0.4                 # Tỷ lệ resize video (0.4 = 40% kích thước gốc) - giảm để xử lý nhanh hơn
+SHOW_VIS = True             # Hiển thị visualization (True/False)
+VERBOSE = True              # In log chi tiết ra console (True/False)
+
+# DETECTION CONFIG
+COLOR_THRESH = 40           # Ngưỡng độ tối (V channel trong HSV). Tăng = nhạy hơn với vùng tối
+MIN_AREA = 50            # Diện tích tối thiểu (px²) để coi là cá. Giảm = phát hiện cá nhỏ hơn
+MAX_AREA = 50000000         # Diện tích tối đa (px²) để loại bỏ vùng quá lớn
+DETECT_EVERY = 1            # Chạy detection mỗi N frames (1=mọi frame, 3=mỗi 3 frames). Tăng = nhanh hơn
+
+# MOTION DETECTION CONFIG
+ALPHA_BG = 0.01             # Tốc độ cập nhật background (0.01 = chậm, 0.1 = nhanh)
+MOTION_THRESH = 12          # Ngưỡng chuyển động. Giảm = nhạy hơn với chuyển động nhỏ
+
+# TRACKING CONFIG
+MAX_AGE = 1                 # Số frame tối đa track bị mất trước khi xóa (1 = xóa ngay, 3 = giữ lâu hơn)
+GATING_DISTANCE = 100.0     # Khoảng cách tối đa (px) để match detection với track
+GATING_SPEED_SCALE = 3.0    # Hệ số tăng gating theo tốc độ (track nhanh = gating lớn hơn)
+
+# EXIT/COUNTING CONFIG
+EXIT_MARGIN = 50             # Margin (px) từ EXIT_X để coi như đã exit. Giảm = đếm chính xác hơn
+RIGHT_EXIT_RATIO = 1      # Vị trí vạch đỏ (exit line) = 0.9 * chiều rộng frame
+LEFT_DET_RATIO = 0.05       # Chỉ detect khi centroid >= 0.05 * chiều rộng (bỏ qua vùng trái)
+MIN_TRACK_AGE = 1           # Track phải tồn tại >= N frames mới được đếm. Giảm = đếm sớm hơn
+RECENT_EXIT_TTL = 15        # Số frames để lưu recent_exits (tránh đếm trùng)
+RECENT_EXIT_DIST = 20       # Khoảng cách (px) centroid để coi là trùng với exit trước đó
+RIGHTWARD_MIN_TRAVEL = 3    # (Không dùng trong code hiện tại)
 
 
-SAVE_OUTPUT = True       
-OUTPUT_PATH = "output.mp4" 
+# OUTPUT CONFIG
+SAVE_OUTPUT = True          # Lưu video output ra file (True/False)
+OUTPUT_PATH = "output.mp4"  # Đường dẫn file output
 # --------------------------------------------------------------
 
-FAST_LOST_MISSED = 1            # nếu missed >= giá trị này => xem xét fast-lost
-TRACK_SPEED_THRESHOLD = 1.0     # px/frame: vận tốc ngang lớn => xem là 'fast'
-FAST_LOST_RIGHT_MARGIN = 1000   # px: margin để xem xét (nên chỉnh tùy camera)
-SAVE_EXITS = False          
-OPTICAL_FLOW_MG_THR = 1.2
-RECENT_MOTION_FRAMES = 6
-USE_OPTICAL_FLOW = False        # ✅ Tắt optical flow để tăng tốc độ xử lý
+# ADVANCED CONFIG (Không nên sửa trừ khi hiểu rõ)
+FAST_LOST_MISSED = 1            # Số frame bị missed trước khi xem xét fast-lost
+TRACK_SPEED_THRESHOLD = 1.0     # Tốc độ ngang (px/frame) để coi là 'fast'. Giảm = phát hiện cá chậm hơn
+FAST_LOST_RIGHT_MARGIN = 1000   # Margin (px) từ EXIT_X để xem xét fast-lost
+SAVE_EXITS = False              # Lưu ảnh crop của cá exit (True/False) - Không dùng trong code này
+OPTICAL_FLOW_MG_THR = 1.2       # Ngưỡng magnitude cho optical flow (không dùng vì đã tắt)
+RECENT_MOTION_FRAMES = 6        # Số frames lưu lịch sử motion gần đây
+USE_OPTICAL_FLOW = False        # ✅ TẮT optical flow để tăng tốc độ xử lý (2x nhanh hơn)
 # ----------------------------------------------------------------
 
 # Simple Kalman with state [cx, cy, vx, vy]
@@ -396,6 +408,17 @@ for vid_path in VIDEO_LIST:
                     continue
                 recent_exits.append({'cx': float(cx_hist), 'cy': float(cy_hist), 'frame': frame_idx})
                 bx,by,bw_box,bh_box = t['bbox']
+                
+                # Estimate area from bbox
+                bbox_area = bw_box * bh_box
+                TWO_FISH_AREA_THRESHOLD = 3700
+                if bbox_area > TWO_FISH_AREA_THRESHOLD:
+                    count_increment = 2
+                    if VERBOSE:
+                        print(f"[2_FISH_DETECTED_FAST_LOST] tid={tid} bbox_area={bbox_area:.0f} > {TWO_FISH_AREA_THRESHOLD} -> count as 2")
+                else:
+                    count_increment = 1
+                
                 x1c = int(max(0, bx)); y1c = int(max(0, by))
                 x2c = int(min(w, bx + bw_box)); y2c = int(min(h, by + bh_box))
                 pad = int(0.12 * max(bw_box, bh_box))
@@ -404,10 +427,10 @@ for vid_path in VIDEO_LIST:
                 if VERBOSE:
                     print(f"[FAST_LOST_COUNT] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} pred_cx={pred_cx:.1f} TOTAL_BEFORE={total_count}")
                 # log thay vì ghi CSV
-                print({'frame':frame_idx, 'id':tid, 'pred_cx':pred_cx, 'prev_cx':t.get('prev_cx',''), 'bbox':str(t['bbox']), 'reason':'fast_lost'})
-                total_count += 1
+                print({'frame':frame_idx, 'id':tid, 'pred_cx':pred_cx, 'prev_cx':t.get('prev_cx',''), 'bbox':str(t['bbox']), 'reason':'fast_lost', 'count': count_increment})
+                total_count += count_increment
                 if VERBOSE:
-                    print(f"[FAST_LOST_COUNT] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} TOTAL={total_count}")
+                    print(f"[FAST_LOST_COUNT] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} +{count_increment} TOTAL={total_count}")
                 try:
                     del tracks[tid]
                 except Exception:
@@ -482,14 +505,27 @@ for vid_path in VIDEO_LIST:
                     cx_hist = (bx + bx + bw_box) / 2.0
                     cy_hist = (by + by + bh_box) / 2.0
                 recent_exits.append({'cx': float(cx_hist), 'cy': float(cy_hist), 'frame': frame_idx})
+                
+                # Estimate area from bbox (approximation)
+                bbox_area = bw_box * bh_box
+                
+                # If area is large (>3700), count as 2 fish
+                TWO_FISH_AREA_THRESHOLD = 3700
+                if bbox_area > TWO_FISH_AREA_THRESHOLD:
+                    count_increment = 2
+                    if VERBOSE:
+                        print(f"[2_FISH_DETECTED] tid={tid} bbox_area={bbox_area:.0f} > {TWO_FISH_AREA_THRESHOLD} -> count as 2")
+                else:
+                    count_increment = 1
+                
                 # không lưu crop, chỉ log
                 st = t['kf'].state()
                 pred_cx = float(st[0])
                 prev_cx = t.get('prev_cx', None)
-                print({'frame':frame_idx, 'id':tid, 'pred_cx':pred_cx, 'prev_cx':prev_cx if prev_cx is not None else '', 'bbox':str(t['bbox']), 'reason':'right_edge'})
-                total_count += 1
+                print({'frame':frame_idx, 'id':tid, 'pred_cx':pred_cx, 'prev_cx':prev_cx if prev_cx is not None else '', 'bbox':str(t['bbox']), 'reason':'right_edge', 'count': count_increment})
+                total_count += count_increment
                 if VERBOSE:
-                    print(f"[EXIT_IMMEDIATE] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} right_edge={right_edge:.1f} EXIT_X={EXIT_X} TOTAL={total_count}")
+                    print(f"[EXIT_IMMEDIATE] vid={os.path.basename(vid_path)} frame={frame_idx} id={tid} right_edge={right_edge:.1f} EXIT_X={EXIT_X} +{count_increment} TOTAL={total_count}")
                 if tid in tracks:
                     del tracks[tid]
 
@@ -521,21 +557,44 @@ for vid_path in VIDEO_LIST:
                 for d in dets:
                     bx,by,bw_box,bh_box = d['bbox']
                     cv2.rectangle(vis, (int(bx),int(by)), (int(bx+bw_box), int(by+bh_box)), (0,255,0), 1)
+            
+            # Draw tracks with color coding based on bbox area
+            TWO_FISH_AREA_THRESHOLD = 3700
             for tid, t in tracks.items():
                 bx,by,bw_box,bh_box = t['bbox']
                 cx,cy = t['centroid']
-                color = (0,255,255)
+                bbox_area = bw_box * bh_box
+                
+                # Magenta for merged fish (area > 3700), Cyan for normal
+                if bbox_area > TWO_FISH_AREA_THRESHOLD:
+                    color = (255, 0, 255)  # Magenta (BGR)
+                else:
+                    color = (0, 255, 255)  # Cyan (BGR)
+                
                 cv2.rectangle(vis, (int(bx),int(by)), (int(bx+bw_box), int(by+bh_box)), color, 2)
                 cv2.circle(vis, (int(cx), int(cy)), 3, color, -1)
-                cv2.putText(vis, f"{tid}", (int(cx)+5,int(cy)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color,1)
-            cv2.putText(vis, f"Count(exit right): {total_count}", (10,20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,0,0),2)
+                
+                # Add (x2) label for merged fish
+                label = f"{tid}"
+                if bbox_area > TWO_FISH_AREA_THRESHOLD:
+                    label = f"{tid} (x2)"
+                cv2.putText(vis, label, (int(cx)+5,int(cy)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+            
+            cv2.putText(vis, f"Count: {total_count}", (10,20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,0),2)
+            
+            # Resize cửa sổ để dễ xem (giảm 70% kích thước)
+            display_scale = 0.7
+            display_w = int(w * display_scale)
+            display_h = int(h * display_scale)
+            vis_display = cv2.resize(vis, (display_w, display_h))
             
             # Hiển thị cửa sổ video gốc
-            cv2.imshow('vis', vis)
+            cv2.imshow('vis', vis_display)
             
             # *** THAY ĐỔI: Hiển thị cửa sổ mask ***
-            # Hiển thị ảnh mask (BGR) đã được cập nhật gần nhất
-            cv2.imshow('Combined Mask', last_combined_vis_bgr)
+            # Hiển thị ảnh mask (BGR) đã được cập nhật gần nhất (cũng resize nhỏ hơn)
+            mask_display = cv2.resize(last_combined_vis_bgr, (display_w, display_h))
+            cv2.imshow('Combined Mask', mask_display)
             # **************************************
 
             # LƯU nếu bật (chỉ lưu 'vis', không lưu mask)

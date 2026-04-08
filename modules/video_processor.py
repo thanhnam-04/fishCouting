@@ -10,9 +10,9 @@ from math import sqrt
 
 from modules.config import (
     SCALE, SHOW_VIS, SAVE_OUTPUT, OUTPUT_PATH, VERBOSE,
-    DETECT_EVERY, LEFT_DET_RATIO, RIGHT_EXIT_RATIO,
+    DETECT_EVERY, TOP_DET_RATIO, BOTTOM_EXIT_RATIO,
     EXIT_MARGIN, RECENT_EXIT_TTL, RECENT_EXIT_DIST,
-    RECENT_MOTION_FRAMES, MIN_TRACK_AGE
+    RECENT_MOTION_FRAMES, MIN_TRACK_AGE, CAMERA_FLIP
 )
 from modules.detection import (
     preprocess_gray, find_detections, get_bg_motion
@@ -20,7 +20,7 @@ from modules.detection import (
 from modules.tracking import (
     create_new_track, match_detections_to_tracks,
     update_matched_tracks, update_unmatched_tracks,
-    handle_fast_lost_tracks, handle_right_edge_exit,
+    handle_fast_lost_tracks, handle_bottom_edge_exit,
     remove_stale_tracks, purge_old_recent_exits,
     update_track_state
 )
@@ -30,34 +30,53 @@ from modules.utils import draw_visualization, create_control_panel, create_info_
 stop_counting = False
 is_paused = False
 reset_count = False
+camera_rotation = 0  # 0: không xoay, 1: lật dọc, 2: lật ngang, 3: xoay 180°
 
 def handle_panel_click(event, x, y, flags, param):
     """Xử lý click chuột vào các nút trên panel"""
-    global stop_counting, is_paused, reset_count
+    global stop_counting, is_paused, reset_count, camera_rotation
     
     if event == cv2.EVENT_LBUTTONDOWN:
         panel_x_start = param['panel_x_start']
         panel_width = param['panel_width']
         button_x = panel_x_start + 10
         button_width = panel_width - 20
+        button_height = 40
+        button_spacing = 5
         
-        # Kiểm tra click vào nút DỪNG ĐẾM (140-185)
-        if button_x <= x <= button_x + button_width and 140 <= y <= 185:
+        y_pos = 130
+        
+        # Kiểm tra click vào nút DỪNG ĐẾM
+        if button_x <= x <= button_x + button_width and y_pos <= y <= y_pos + button_height:
             print("[INFO] Nhấn nút DỪNG ĐẾM")
             stop_counting = True
         
-        # Kiểm tra click vào nút TẠM DỪNG (195-240)
-        elif button_x <= x <= button_x + button_width and 195 <= y <= 240:
+        y_pos += button_height + button_spacing
+        
+        # Kiểm tra click vào nút TẠM DỪNG
+        if button_x <= x <= button_x + button_width and y_pos <= y <= y_pos + button_height:
             is_paused = not is_paused
             print(f"[INFO] {'TẠM DỪNG' if is_paused else 'TIẾP TỤC'}")
         
-        # Kiểm tra click vào nút ĐẶT LẠI (250-295)
-        elif button_x <= x <= button_x + button_width and 250 <= y <= 295:
+        y_pos += button_height + button_spacing
+        
+        # Kiểm tra click vào nút ĐẶT LẠI
+        if button_x <= x <= button_x + button_width and y_pos <= y <= y_pos + button_height:
             reset_count = True
             print("[INFO] Nhấn nút ĐẶT LẠI ĐẾM")
         
-        # Kiểm tra click vào nút LƯU KẾT QUẢ (305-350)
-        elif button_x <= x <= button_x + button_width and 305 <= y <= 350:
+        y_pos += button_height + button_spacing
+        
+        # Kiểm tra click vào nút XOAY CAMERA
+        if button_x <= x <= button_x + button_width and y_pos <= y <= y_pos + button_height:
+            camera_rotation = (camera_rotation + 1) % 4
+            rotation_names = ["Không xoay", "Lật dọc", "Lật ngang", "Xoay 180°"]
+            print(f"[INFO] Xoay camera: {rotation_names[camera_rotation]}")
+        
+        y_pos += button_height + button_spacing
+        
+        # Kiểm tra click vào nút LƯU KẾT QUẢ
+        if button_x <= x <= button_x + button_width and y_pos <= y <= y_pos + button_height:
             print("[INFO] Nhấn nút LƯU KẾT QUẢ (chức năng sẽ được bổ sung)")
 
 
@@ -71,10 +90,11 @@ def process_video(vid_path):
     Returns:
         total_count: tổng số fish đã đếm
     """
-    global stop_counting, is_paused, reset_count
+    global stop_counting, is_paused, reset_count, camera_rotation
     stop_counting = False  # Reset trạng thái dừng
     is_paused = False      # Reset trạng thái pause
     reset_count = False    # Reset trạng thái reset count
+    # Không reset camera_rotation để giữ cài đặt xoay giữa các lần chạy
     
     # Kiểm tra nếu là camera hay file
     is_camera = isinstance(vid_path, int)
@@ -99,9 +119,9 @@ def process_video(vid_path):
     h0, w0 = f0.shape[:2]
     w = int(w0 * SCALE)
     h = int(h0 * SCALE)
-    DET_LEFT_X = int(w * LEFT_DET_RATIO)
-    EXIT_X = int(w * RIGHT_EXIT_RATIO)
-    DET_RIGHT_X = EXIT_X
+    DET_TOP_Y = int(h * TOP_DET_RATIO)
+    EXIT_Y = int(h * BOTTOM_EXIT_RATIO)
+    DET_BOTTOM_Y = EXIT_Y
 
     last_combined_vis_bgr = np.zeros((h, w, 3), dtype=np.uint8)
 
@@ -146,6 +166,16 @@ def process_video(vid_path):
         if not ret:
             break
         
+        # Áp dụng xoay camera theo nút bấm (ưu tiên camera_rotation từ nút)
+        if is_camera:
+            if camera_rotation == 1:  # Lật dọc
+                frame_raw = cv2.flip(frame_raw, 0)
+            elif camera_rotation == 2:  # Lật ngang
+                frame_raw = cv2.flip(frame_raw, 1)
+            elif camera_rotation == 3:  # Xoay 180°
+                frame_raw = cv2.flip(frame_raw, -1)
+            # camera_rotation == 0: không xoay
+        
         frame_idx += 1
         frame = cv2.resize(frame_raw, (w, h))
         gray = preprocess_gray(frame)
@@ -157,7 +187,7 @@ def process_video(vid_path):
         
         if frame_idx % DETECT_EVERY == 0:
             dets, combined_vis, combined_motion_vis, flow_mask_vis = find_detections(
-                frame, gray, prev_gray, prev2_gray, DET_LEFT_X, DET_RIGHT_X, bg_state
+                frame, gray, prev_gray, prev2_gray, DET_TOP_Y, DET_BOTTOM_Y, bg_state
             )
             
             # Cập nhật ảnh mask BGR nếu detection đã chạy
@@ -202,7 +232,7 @@ def process_video(vid_path):
 
             # FAST-LOST handling
             counted_fast_lost, recent_exits = handle_fast_lost_tracks(
-                tracks, EXIT_X, frame_idx, recent_exits, vid_basename
+                tracks, EXIT_Y, frame_idx, recent_exits, vid_basename
             )
             total_count += len(counted_fast_lost)
             if len(counted_fast_lost) > 0 and VERBOSE:
@@ -215,11 +245,11 @@ def process_video(vid_path):
                 det = dets[j]
                 bx, by, bw_box, bh_box = det['bbox']
                 cx, cy = det['centroid']
-                right_edge_det = bx + bw_box
+                bottom_edge_det = by + bh_box
                 
-                if right_edge_det >= (EXIT_X - EXIT_MARGIN):
+                if bottom_edge_det >= (EXIT_Y - EXIT_MARGIN):
                     if VERBOSE:
-                        print(f"[SKIP_CREATE] det at/right of EXIT_X, skip creation cx={cx} right_edge={right_edge_det:.1f}")
+                        print(f"[SKIP_CREATE] det at/below EXIT_Y, skip creation cy={cy} bottom_edge={bottom_edge_det:.1f}")
                     continue
                 
                 skip_due_recent_exit = False
@@ -247,11 +277,11 @@ def process_video(vid_path):
                 for det in dets:
                     bx, by, bw_box, bh_box = det['bbox']
                     cx, cy = det['centroid']
-                    right_edge_det = bx + bw_box
+                    bottom_edge_det = by + bh_box
                     
-                    if right_edge_det >= (EXIT_X - EXIT_MARGIN):
+                    if bottom_edge_det >= (EXIT_Y - EXIT_MARGIN):
                         if VERBOSE:
-                            print(f"[SKIP_CREATE_TOPLEVEL] det at/right of EXIT_X, skip creation cx={cx} right_edge={right_edge_det:.1f}")
+                            print(f"[SKIP_CREATE_TOPLEVEL] det at/below EXIT_Y, skip creation cy={cy} bottom_edge={bottom_edge_det:.1f}")
                         continue
                     
                     skip_due_recent_exit = False
@@ -274,10 +304,10 @@ def process_video(vid_path):
                     next_id += 1
 
         # CHECK RIGHT-EDGE ENTRY -> IMMEDIATE DELETE & COUNT
-        counted_right_edge, recent_exits = handle_right_edge_exit(
-            tracks, EXIT_X, EXIT_MARGIN, frame_idx, recent_exits, vid_basename
+        counted_bottom_edge, recent_exits = handle_bottom_edge_exit(
+            tracks, EXIT_Y, EXIT_MARGIN, frame_idx, recent_exits, vid_basename
         )
-        total_count += len(counted_right_edge)
+        total_count += len(counted_bottom_edge)
 
         # Remove stale tracks
         remove_stale_tracks(tracks)
@@ -291,7 +321,7 @@ def process_video(vid_path):
         # Visualization
         if SHOW_VIS:
             vis = frame.copy()
-            vis = draw_visualization(vis, tracks, dets, DET_LEFT_X, EXIT_X, h, total_count)
+            vis = draw_visualization(vis, tracks, dets, DET_TOP_Y, EXIT_Y, w, h, total_count)
             
             # Tạo layout 3 cột: Info panel (trái) | Video (giữa) | Control panel (phải)
             info_panel_width = 150
@@ -303,7 +333,8 @@ def process_video(vid_path):
             
             # Tạo panel phải (điều khiển)
             control_panel = create_control_panel(control_panel_width, h, 
-                                                 total_count, is_paused=is_paused)
+                                                 total_count, is_paused=is_paused,
+                                                 camera_rotation=camera_rotation)
             
             # Ghép 3 phần lại: trái | giữa | phải
             combined = np.hstack([info_panel, vis, control_panel])
@@ -342,7 +373,8 @@ def process_video(vid_path):
                     break
                 # Cập nhật lại display khi pause
                 control_panel = create_control_panel(control_panel_width, h, 
-                                                     total_count, is_paused=True)
+                                                     total_count, is_paused=True,
+                                                     camera_rotation=camera_rotation)
                 combined = np.hstack([info_panel, vis, control_panel])
                 cv2.imshow('Fish Counting', combined)
             
